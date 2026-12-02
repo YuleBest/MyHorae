@@ -316,7 +316,7 @@ static void detect_bounds_locked(unsigned long ptr, struct strat_desc *sd, int m
 
 	for (i = 0; i < CGCL_MAX_ROWS; i++) {
 		rd_mem(row, (const void *)(rows_ptr + (unsigned long)i * CGCL_ROW_SZ), CGCL_ROW_SZ);
-		if (row[0] < 0 || row[0] > 700 ||
+		if (row[0] < -400 || row[0] > 700 ||
 		    row[1] <= row[0] || row[1] > 750 ||
 		    row[2] <= 0 || row[2] > max_val ||
 		    row[3] < 0 || row[3] >= CGCL_MAX_ROWS ||
@@ -562,7 +562,7 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	next.stop_soc = clamp(READ_ONCE(stop_soc), 1, 100);
 
 	tune_lock(&flags);
-	if (g_cgcl.bounds.ready) {
+	if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level <= 100) {
 		for (i = 0; i < next.n_steps; i++)
 			next.steps[i].level = clamp(next.steps[i].level,
 						    g_cgcl.bounds.min_level,
@@ -670,7 +670,7 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 
 	tune_lock(&flags);
 	if (!sd->bounds.ready)
-		detect_bounds_locked(ctx->cgcl, sd, is_puc ? 15000 : 100);
+		detect_bounds_locked(ctx->cgcl, sd, 15000);
 
 	if (!READ_ONCE(enable) || !sd->bounds.ready) {
 		tune_unlock(flags);
@@ -751,7 +751,7 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 	}
 
 	out_lvl = g_active_cfg.steps[sm_cur_idx].level;
-	if (is_puc && sd->bounds.max_level > 100) {
+	if (sd->bounds.max_level > 100) {
 		int sv_min = g_active_cfg.steps[g_active_cfg.n_steps - 1].level;
 		int sv_max = g_active_cfg.steps[0].level;
 
@@ -886,7 +886,10 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 #else
 		tz_type = ctx->tz->type;
 #endif
-		if (!tz_type || strcmp(tz_type, "ap_ntc") != 0)
+		if (!tz_type ||
+		    (strcmp(tz_type, "ap_ntc") != 0 &&
+		     strcmp(tz_type, "sys-therm-0") != 0 &&
+		     strcmp(tz_type, "pm7550ba_tz") != 0))
 			return 0;
 	}
 	t = READ_ONCE(*ctx->temp);
