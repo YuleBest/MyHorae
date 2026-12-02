@@ -1731,11 +1731,11 @@ pre.log-box {
           </label>
           <label style="display:flex;flex-direction:column;gap:2px">
             <span style="color:var(--md-on-surface-variant);font-size:11px">目标壳温上限(°C)</span>
-            <input type="number" id="svSafeTempInput" class="num-input" value="45" min="35" max="50">
+            <input type="number" id="svSafeTempInput" class="num-input" value="44.5" min="35" max="50" step="0.1">
           </label>
           <label style="display:flex;flex-direction:column;gap:2px">
             <span style="color:var(--md-on-surface-variant);font-size:11px">电芯兜底(°C)</span>
-            <input type="number" id="svBattTempInput" class="num-input" value="48" min="38" max="52">
+            <input type="number" id="svBattTempInput" class="num-input" value="48" min="38" max="52" step="0.1">
           </label>
           <label style="display:flex;flex-direction:column;gap:2px">
             <span style="color:var(--md-on-surface-variant);font-size:11px">探进保持(秒)</span>
@@ -1743,15 +1743,15 @@ pre.log-box {
           </label>
           <label style="display:flex;flex-direction:column;gap:2px">
             <span style="color:var(--md-on-surface-variant);font-size:11px">回升滞回(°C)</span>
-            <input type="number" id="svHystInput" class="num-input" value="1" min="1" max="5">
+            <input type="number" id="svHystInput" class="num-input" value="0.4" min="0.1" max="3" step="0.1">
           </label>
           <label style="display:flex;flex-direction:column;gap:2px">
             <span style="color:var(--md-on-surface-variant);font-size:11px">最大斜率(°C/m)</span>
-            <input type="number" id="svSlopeInput" class="num-input" value="2" min="1" max="10">
+            <input type="number" id="svSlopeInput" class="num-input" value="1.5" min="0.1" max="10" step="0.1">
           </label>
           <label style="display:flex;flex-direction:column;gap:2px">
             <span style="color:var(--md-on-surface-variant);font-size:11px">AP温控上限(°C)</span>
-            <input type="number" id="svApMaxInput" class="num-input" value="62" min="0" max="75">
+            <input type="number" id="svApMaxInput" class="num-input" value="62" min="0" max="75" step="0.1">
           </label>
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;padding:6px 8px;border-radius:10px;background:var(--md-surface-container-low)">
@@ -4257,12 +4257,12 @@ async function chgRefreshStatus() {
         if (!_svTuneUserEditing && !chgIsBusy) {
           if ($('svStepsInput') && s.sv_steps) $('svStepsInput').value = s.sv_steps;
           if ($('svHoldInput') && s.sv_hold !== undefined) $('svHoldInput').value = s.sv_hold;
-          if ($('svHystInput') && s.sv_hyst !== undefined) $('svHystInput').value = Math.max(1, Math.round(s.sv_hyst / 10));
-          if ($('svSlopeInput') && s.sv_slope !== undefined) $('svSlopeInput').value = Math.max(1, Math.round(s.sv_slope / 10));
-          if ($('svSafeTempInput') && s.sv_safe !== undefined) $('svSafeTempInput').value = Math.round(s.sv_safe / 10);
-          if ($('svBattTempInput') && s.sv_btemp !== undefined) $('svBattTempInput').value = Math.round(s.sv_btemp / 10);
+          if ($('svHystInput') && s.sv_hyst !== undefined) $('svHystInput').value = svDeciToStr(s.sv_hyst);
+          if ($('svSlopeInput') && s.sv_slope !== undefined) $('svSlopeInput').value = svDeciToStr(s.sv_slope);
+          if ($('svSafeTempInput') && s.sv_safe !== undefined) $('svSafeTempInput').value = svDeciToStr(s.sv_safe);
+          if ($('svBattTempInput') && s.sv_btemp !== undefined) $('svBattTempInput').value = svDeciToStr(s.sv_btemp);
           if ($('svStopSocInput') && s.sv_soc !== undefined) $('svStopSocInput').value = s.sv_soc;
-          if ($('svApMaxInput') && s.sv_ap !== undefined) $('svApMaxInput').value = Math.round(s.sv_ap / 10);
+          if ($('svApMaxInput') && s.sv_ap !== undefined) $('svApMaxInput').value = svDeciToStr(s.sv_ap);
           if ($('svBypassLedSwitch') && s.sv_led !== undefined) $('svBypassLedSwitch').checked = Number(s.sv_led) === 1;
           if ($('svBypassSmartSwitch') && s.sv_smart !== undefined) $('svBypassSmartSwitch').checked = Number(s.sv_smart) === 1;
         }
@@ -5155,6 +5155,26 @@ async function votableClearCurr() {
 
 let _svTuneUserEditing = false;
 
+/* 内核侧这 5 个参数统一以 0.1 单位整数存储（15 = 1.5°C / 1.5°C·min⁻¹）。
+   显示与保存都必须无损往返，禁止再出现 round(x/10) + max(1,·) 这类有损取整，
+   否则 4(0.4°C) 会被显示成 1 并回写成 10，造成静默漂移。 */
+function svDeciToStr(deci) {
+  const n = Number(deci);
+  if (!Number.isFinite(n)) return '';
+  return String(Math.round(n) / 10);
+}
+
+/* 读取 input 并转成 0.1 单位整数；空值/非法值返回 NaN 交给上层提示，绝不静默替换默认值 */
+function svReadDeci(id, fallback) {
+  const raw = $(id)?.value;
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return (fallback === undefined) ? NaN : fallback;
+  }
+  const n = parseFloat(raw);
+  if (!Number.isFinite(n)) return (fallback === undefined) ? NaN : fallback;
+  return Math.round(n * 10);
+}
+
 async function svoocTuneToggle(checked) {
   await svoocTuneApply(checked ? 1 : 0);
 }
@@ -5164,12 +5184,12 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   const en = (typeof forceEnable === 'number') ? forceEnable : (sw && sw.checked ? 1 : 0);
   const steps = ($('svStepsInput')?.value || '').trim();
   const hold = parseInt($('svHoldInput')?.value, 10);
-  const hyst = Math.round((parseFloat($('svHystInput')?.value) || 1) * 10);
-  const slope = Math.round((parseFloat($('svSlopeInput')?.value) || 2) * 10);
-  const safeT = Math.round((parseFloat($('svSafeTempInput')?.value) || 45) * 10);
-  const battT = Math.round((parseFloat($('svBattTempInput')?.value) || 48) * 10);
+  const hyst = svReadDeci('svHystInput');
+  const slope = svReadDeci('svSlopeInput');
+  const safeT = svReadDeci('svSafeTempInput');
+  const battT = svReadDeci('svBattTempInput');
   const stopSoc = parseInt($('svStopSocInput')?.value, 10);
-  const apMax = Math.round((parseFloat($('svApMaxInput')?.value ?? '62') || 62) * 10);
+  const apMax = svReadDeci('svApMaxInput');
   const bypassLed = $('svBypassLedSwitch')?.checked ? 1 : 0;
   const bypassSmart = $('svBypassSmartSwitch') ? ($('svBypassSmartSwitch').checked ? 1 : 0) : 1;
 
@@ -5178,6 +5198,18 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   }
   if ([hold, hyst, slope, safeT, battT, stopSoc, apMax].some(v => isNaN(v))) {
     throw new Error('请填写完整的探进参数');
+  }
+  // 与内核 clamp 边界保持一致，超界直接拦下而不是让它静默截断后与 UI 显示不一致
+  const svRangeErrs = [];
+  if (hyst < 1 || hyst > 30) svRangeErrs.push(`回升滞回需在 0.1~3.0°C (当前 ${svDeciToStr(hyst)})`);
+  if (slope < 1 || slope > 100) svRangeErrs.push(`最大斜率需在 0.1~10.0°C/m (当前 ${svDeciToStr(slope)})`);
+  if (safeT < 350 || safeT > 500) svRangeErrs.push(`目标壳温上限需在 35.0~50.0°C (当前 ${svDeciToStr(safeT)})`);
+  if (battT < 380 || battT > 520) svRangeErrs.push(`电芯兜底需在 38.0~52.0°C (当前 ${svDeciToStr(battT)})`);
+  if (hold < 2 || hold > 120) svRangeErrs.push(`探进保持需在 2~120 秒 (当前 ${hold})`);
+  if (stopSoc < 1 || stopSoc > 100) svRangeErrs.push(`高电量退出需在 1~100% (当前 ${stopSoc})`);
+  if (apMax !== 0 && (apMax < 450 || apMax > 750)) svRangeErrs.push(`AP温控上限需为 0(禁用) 或 45.0~75.0°C (当前 ${svDeciToStr(apMax)})`);
+  if (svRangeErrs.length) {
+    throw new Error(svRangeErrs.join('；'));
   }
   const out = await chgKsuExec(
     `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart}`
@@ -5334,8 +5366,15 @@ async function chgSaveAndReload() {
     const rel = await chgKsuExec(`sh "${CHG_CTL}" reload`);
     const svCard = $('svoocTuneCard');
     if (svCard && svCard.style.display !== 'none') {
-      await svoocTuneApplyCore(undefined, true);
-      toast('已保存曲线与探进参数并热重载');
+      // 只在参数完整时才热加载探进配置；参数不完整不应连带把「曲线已保存」判为失败
+      let svApplied = true;
+      try {
+        await svoocTuneApplyCore(undefined, true);
+      } catch (e) {
+        svApplied = false;
+        logOut('探进参数未应用: ' + e.message);
+      }
+      toast(svApplied ? '已保存曲线与探进参数并热重载' : '曲线已保存；探进参数不完整，未应用');
     } else {
       toast('已保存并重载: ' + (rel.trim() || 'OK'));
     }
