@@ -8,3 +8,7 @@
   - 系统设置页重排（莫奈色条两层化、恢复「禁用 CPU 限频 (cpulimit)」开关、开发者源码/终端卡片默认折叠抽屉）
 - **前端性能与后台任务体验升级**：首屏非阻塞空闲预加载充电/系统/备份数据实现秒开；部署中途可自由切换标签页，后台任务持续执行并在完成后自动收起顶部悬浮进度条与恢复当前页 FAB 状态
 - **完整跨内核支持**：覆盖 `5.15` / `6.1` / `6.6` / `6.12`（全部 3 代 Android 16 GKI KMI）× 4K/16K，开启 6.12 `CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y` 对齐官方 Rust kCFI ABI
+- **内核安全加固与工程模块化重构**：
+  - `svooc_tune` 改用内核标准 `DEFINE_RAW_SPINLOCK`（`irqsave/irqrestore`），补齐 `rd_u32_checked` / `rd_u64_checked` 内存读取校验、运行时温度交叉校验与 `fail-closed` 签名门禁
+  - `svooc_tune.conf` 改用纯数据白名单解析（杜绝 shell `source` 注入）；安装/卸载引入 `ownership.list` 资源所有权记录，防止误删原有文件；`status` 限定有界 `dmesg` 扫描
+  - WebUI 拆分为 `index.html` + `assets/styles.css` + `assets/app.js`，`chg_ctl.sh` 抽离 `features/svooc.sh` 与 `features/mtk_other.sh`，并新增 CI 静态语法/产物校验门禁与 `AGENTS.md` 开发规范
