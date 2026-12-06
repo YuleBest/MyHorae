@@ -92,6 +92,49 @@ jobs:
           if [ ! -f "$KSRC/Makefile" ] && [ -f "$KSRC/common/Makefile" ]; then
             KSRC="$KSRC/common"
           fi
+          # 1) 若 OnePlusOSS 开源包精简掉了 scripts/（如 sm8850 6.12 缺 fixdep.c），从对应 AOSP GKI common 补齐缺失脚本
+          if [ ! -f "$KSRC/scripts/basic/fixdep.c" ]; then
+            GKI_BR="${{ matrix.ci_branch }}"
+            GKI_BR="${GKI_BR#aosp_kernel-common-}"
+            echo "scripts/basic/fixdep.c missing in OnePlusOSS repo, overlaying missing scripts from AOSP $GKI_BR"
+            git clone --depth=1 --filter=blob:none --sparse -b "$GKI_BR" https://android.googlesource.com/kernel/common kernel_tree/gki_scripts
+            git -C kernel_tree/gki_scripts sparse-checkout set scripts
+            mkdir -p "$KSRC/scripts"
+            cp -rn kernel_tree/gki_scripts/scripts/. "$KSRC/scripts/"
+          fi
+          # 2) 清理 OnePlusOSS Kconfig 中指向未开源 out-of-tree 目录（如 kernel/oplus_cpu/*/Kconfig）的断链 source
+          python3 - "$KSRC" <<'PYEOF'
+          import os, re, sys
+          root = sys.argv[1]
+          pat = re.compile(r'^(\s*source\s+["\']?)([^"\'\s]+)(["\']?\s*)$')
+          patched = 0
+          for dirpath, _, filenames in os.walk(root):
+              for fn in filenames:
+                  if not fn.startswith('Kconfig'):
+                      continue
+                  p = os.path.join(dirpath, fn)
+                  try:
+                      with open(p, 'r', encoding='utf-8', errors='ignore') as f:
+                          lines = f.readlines()
+                  except OSError:
+                      continue
+                  changed = False
+                  out = []
+                  for line in lines:
+                      m = pat.match(line)
+                      if m:
+                          target = m.group(2)
+                          if '$' not in target and not os.path.exists(os.path.join(root, target)):
+                              out.append('# missing in OSS drop: ' + line)
+                              changed = True
+                              patched += 1
+                              continue
+                      out.append(line)
+                  if changed:
+                      with open(p, 'w', encoding='utf-8') as f:
+                          f.writelines(out)
+          print(f'Sanitized {patched} missing Kconfig source entries')
+          PYEOF
           KOUT="${{ github.workspace }}/kernel_tree/kout"
           mkdir -p "$KOUT"
           make -C "$KSRC" O="$KOUT" ARCH=arm64 LLVM=1 gki_defconfig
