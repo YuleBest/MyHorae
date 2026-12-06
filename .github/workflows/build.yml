@@ -316,6 +316,9 @@ jobs:
               --title "Horae温控策略自定义 ${MOD_VER}" \
               --notes-file release_notes.md
           fi
+          if [ "$MOD_VER" = "v3.2" ] && gh release view "v3.1" >/dev/null 2>&1; then
+            gh release delete "v3.1" --yes --cleanup-tag || true
+          fi
 
           ZIP_URL=$(gh release view "$MOD_VER" --json assets -q ".assets[] | select(.name == \"$ZIP_NAME\") | .url")
           if [ -z "$ZIP_URL" ]; then
