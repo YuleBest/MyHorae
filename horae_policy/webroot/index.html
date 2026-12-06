@@ -2426,6 +2426,23 @@ html[data-theme="dark"] .mode-slider {
     </div>
 
     <div class="md-card" style="padding:14px 16px">
+      <div class="card-hdr" style="margin-bottom:0;gap:10px">
+        <div class="ctrl-meta">
+          <div class="card-title" style="font-size:15px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span>禁用 CPU 限频 (cpulimit)</span>
+            <span class="badge-tonal" id="sysCpulimitBadge" style="font-size:10px;padding:1px 7px">检测中</span>
+          </div>
+          <div class="ctrl-sub" id="sysCpulimitSub">persist.vendor.enable.cpulimit: --</div>
+          <div style="font-size:11px;color:var(--md-warn);margin-top:3px;font-weight:500">注意：开启禁用后游戏功耗可能异常升高、机身发热加剧</div>
+        </div>
+        <label class="md-switch" title="打开=禁用 cpulimit 限频；关闭=恢复原厂限频保护">
+          <input type="checkbox" id="sysCpulimitSwitch" onchange="sysToggleCpulimit(this.checked)">
+          <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="md-card" style="padding:14px 16px">
       <div class="card-hdr" style="margin-bottom:6px">
         <span class="card-title">服务与运行时控制</span>
       </div>
@@ -3631,6 +3648,7 @@ function switchPane(paneId, btn, fromDrag) {
       chgEnsureInit();
       if (chgParsedSections.length > 0) chgSyncRawFromUi(true);
       loadBackups();
+      sysRefreshCpulimit();
     } else if (paneId === 'paneCharging') {
       chgEnsureInit();
       chgStartPolling();
@@ -4969,6 +4987,7 @@ function preloadSecondaryPanes() {
   const run = () => {
     try { chgEnsureInit(); } catch (_) {}
     try { if (typeof otherRefreshStatus === 'function') otherRefreshStatus(); } catch (_) {}
+    try { if (typeof sysRefreshCpulimit === 'function') sysRefreshCpulimit(); } catch (_) {}
     try { if (typeof loadBackups === 'function') loadBackups(); } catch (_) {}
   };
   if (typeof requestIdleCallback === 'function') {
@@ -6580,15 +6599,15 @@ async function sysRefreshCpulimit() {
   try {
     const out = await chgKsuExec(`sh "${CHG_CTL}" other_status`);
     const s = JSON.parse(out.trim());
-    const enabled = !s.cpulimit_disabled;
+    const disabled = Boolean(s.cpulimit_disabled);
     const sw = $('sysCpulimitSwitch');
     const badge = $('sysCpulimitBadge');
     const sub = $('sysCpulimitSub');
-    if (sw) sw.checked = enabled;
+    if (sw) sw.checked = disabled;
     if (badge) {
-      badge.textContent = enabled ? '原厂已开启' : '已关闭限频';
-      badge.style.backgroundColor = enabled ? 'var(--md-primary-container)' : 'var(--md-warn-container)';
-      badge.style.color = enabled ? 'var(--md-on-primary-container)' : 'var(--md-warn)';
+      badge.textContent = disabled ? '已禁用限频' : '原厂已开启';
+      badge.style.backgroundColor = disabled ? 'var(--chg-warn-bg)' : 'var(--md-surface-container-highest)';
+      badge.style.color = disabled ? 'var(--chg-warn)' : 'var(--md-on-surface-variant)';
     }
     if (sub) {
       const pText = s.cpulimit_prop ? s.cpulimit_prop : '未设置';
@@ -6600,14 +6619,14 @@ async function sysRefreshCpulimit() {
   }
 }
 
-async function sysToggleCpulimit(enabled) {
+async function sysToggleCpulimit(disable) {
   try {
-    const cmd = enabled ? 'other_cpulimit_on' : 'other_cpulimit_off';
+    const cmd = disable ? 'other_cpulimit_off' : 'other_cpulimit_on';
     const out = await chgKsuExec(`sh "${CHG_CTL}" ${cmd}`);
     if (out && out.includes('ERR:')) {
       toast(out.trim());
     } else {
-      toast(enabled ? '已开启 cpulimit 限频保护' : '已关闭 cpulimit（注意游戏功耗可能异常升高）');
+      toast(disable ? '已禁用 cpulimit（注意游戏功耗可能异常升高）' : '已恢复原厂 cpulimit 限频保护');
     }
     await sysRefreshCpulimit();
   } catch (e) {
