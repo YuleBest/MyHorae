@@ -271,6 +271,8 @@ jobs:
       - name: Static checks & package validation
         run: |
           set -euo pipefail
+          echo "=== 0. Run offline automated test suite ==="
+          sh tests/run_tests.sh
           echo "=== 1. Shell syntax check (sh -n) ==="
           for s in stage_mod/customize.sh stage_mod/service.sh stage_mod/uninstall.sh stage_mod/webroot/*.sh stage_mod/webroot/features/*.sh; do
             [ -f "$s" ] || continue
@@ -283,7 +285,7 @@ jobs:
             exit 1
           fi
           echo "=== 3. Verify required binaries, split assets & no leaked C source ==="
-          for req in stage_mod/tools/horae_crypt stage_mod/tools/chg_inject stage_mod/tools/libchg_hook.so stage_mod/webroot/index.html stage_mod/webroot/assets/styles.css stage_mod/webroot/assets/app.js stage_mod/webroot/features/svooc.sh stage_mod/webroot/features/mtk_other.sh; do
+          for req in stage_mod/tools/horae_crypt stage_mod/tools/chg_inject stage_mod/tools/libchg_hook.so stage_mod/webroot/index.html stage_mod/webroot/assets/styles.css stage_mod/webroot/assets/app.js stage_mod/webroot/diag_collect.sh stage_mod/webroot/features/svooc.sh stage_mod/webroot/features/mtk_other.sh; do
             [ -s "$req" ] || { echo "ERROR: missing $req" >&2; exit 1; }
           done
           if find stage_mod -name '*.c' | grep -q .; then

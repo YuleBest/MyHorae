@@ -32,13 +32,7 @@ if [ -f "$MODPATH/tools/libchg_hook.so" ]; then
     chown root:root "$MODPATH/tools/libchg_hook.so" 2>/dev/null
 fi
 
-if [ -f "$MODPATH/webroot/horae.sh" ]; then
-    chmod 755 "$MODPATH/webroot/horae.sh"
-fi
-
-if [ -f "$MODPATH/webroot/chg_ctl.sh" ]; then
-    chmod 755 "$MODPATH/webroot/chg_ctl.sh"
-fi
+chmod 755 "$MODPATH/webroot/"*.sh 2>/dev/null
 
 if [ -d "$MODPATH/webroot/features" ]; then
     chmod 755 "$MODPATH/webroot/features/"*.sh 2>/dev/null

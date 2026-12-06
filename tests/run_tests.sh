@@ -1,0 +1,180 @@
+#!/bin/sh
+# ============================================================
+# MyHorae 离线自动化回归测试套件（无 root / 无真机依赖，可接入 CI）
+# 用法: sh tests/run_tests.sh [--log <output.log>]
+# ============================================================
+
+set -u
+
+REPO_ROOT=$(CDPATH= cd -- "${0%/*}/.." && pwd)
+MOD_DIR="$REPO_ROOT/horae_policy"
+TS=$(date '+%Y%m%d_%H%M%S' 2>/dev/null || echo "0")
+OUT_LOG=""
+
+if [ "${1:-}" = "--log" ] && [ -n "${2:-}" ]; then
+    OUT_LOG="$2"
+fi
+
+PASS=0
+FAIL=0
+LOG_BUF=""
+
+log_line() {
+    printf '%s\n' "$1"
+    LOG_BUF="${LOG_BUF}$1
+"
+}
+
+pass() {
+    PASS=$((PASS + 1))
+    log_line "[PASS] $1"
+}
+
+fail() {
+    FAIL=$((FAIL + 1))
+    log_line "[FAIL] $1"
+}
+
+TMP_DIR=$(mktemp -d 2>/dev/null || echo "/tmp/myhorae_test_$$")
+mkdir -p "$TMP_DIR"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+log_line "=== MyHorae Offline Automated Test Suite ($TS) ==="
+log_line "REPO_ROOT: $REPO_ROOT"
+
+# ------------------------------------------------------------
+# T1: Shell 语法检查 (sh -n)
+# ------------------------------------------------------------
+T1_ERR=0
+for s in "$MOD_DIR/customize.sh" "$MOD_DIR/service.sh" "$MOD_DIR/uninstall.sh" \
+         "$MOD_DIR/webroot/"*.sh "$MOD_DIR/webroot/features/"*.sh; do
+    [ -f "$s" ] || continue
+    if ! sh -n "$s" 2>"$TMP_DIR/syn.err"; then
+        fail "T1 sh -n failed: ${s#$REPO_ROOT/} ($(cat "$TMP_DIR/syn.err"))"
+        T1_ERR=1
+    fi
+done
+[ "$T1_ERR" -eq 0 ] && pass "T1 all module shell scripts passed sh -n"
+
+# ------------------------------------------------------------
+# T2: 安全红线 — 严禁 source / eval SVOOC_CONF
+# ------------------------------------------------------------
+if grep -nE '^[[:space:]]*(\.|source)[[:space:]].*SVOOC_CONF' \
+    "$MOD_DIR/webroot/chg_ctl.sh" "$MOD_DIR/webroot/features/"*.sh >/dev/null 2>&1; then
+    fail "T2 forbidden SVOOC_CONF shell sourcing detected"
+else
+    pass "T2 no shell sourcing of SVOOC_CONF"
+fi
+
+# ------------------------------------------------------------
+# T3: load_svooc_conf() 单元测试（正常值、引号、CRLF、防注入、越界与未知键）
+# ------------------------------------------------------------
+PWN_MARKER="$TMP_DIR/pwned"
+CONF_TEST="$TMP_DIR/svooc_tune.conf"
+printf 'ENABLE=1\r\nCFG_STEPS="405:22,415:18"\r\nPROBE_HOLD_S=15\nMAX_SAFE_TEMP=450\nBYPASS_LED=1\nSTOP_SOC=85\n# comment\nEVIL=$(touch %s)\nENABLE=1; touch %s\nMAX_SLOPE=not_a_number\nUNKNOWN_KEY=999\n' \
+    "$PWN_MARKER" "$PWN_MARKER" > "$CONF_TEST"
+
+T3_OUT=$(
+    SVOOC_CONF="$CONF_TEST"
+    ENABLE=0
+    CFG_STEPS="default"
+    PROBE_HOLD_S=12
+    MAX_SLOPE=15
+    MAX_SAFE_TEMP=445
+    BYPASS_LED=0
+    STOP_SOC=80
+    . "$MOD_DIR/webroot/features/svooc.sh"
+    load_svooc_conf
+    printf 'EN=%s|STEPS=%s|HOLD=%s|SLOPE=%s|SAFE=%s|LED=%s|SOC=%s' \
+        "$ENABLE" "$CFG_STEPS" "$PROBE_HOLD_S" "$MAX_SLOPE" "$MAX_SAFE_TEMP" "$BYPASS_LED" "$STOP_SOC"
+)
+
+if [ -e "$PWN_MARKER" ]; then
+    fail "T3 load_svooc_conf command injection executed!"
+elif [ "$T3_OUT" = "EN=1|STEPS=405:22,415:18|HOLD=15|SLOPE=15|SAFE=450|LED=1|SOC=85" ]; then
+    pass "T3 load_svooc_conf allowlist parser (CRLF, quotes, injection-safe, rejects malformed)"
+else
+    fail "T3 load_svooc_conf unexpected output: $T3_OUT"
+fi
+
+# ------------------------------------------------------------
+# T4: 资源所有权 (ownership.list) 模拟测试（保护已有文件 + 清理自有文件 + 重复安装去重）
+# ------------------------------------------------------------
+SIM_OPLUS="$TMP_DIR/oplus_lib"
+SIM_ODM="$TMP_DIR/odm_fastchg"
+SIM_OWN="$TMP_DIR/ownership.list"
+mkdir -p "$SIM_OPLUS" "$SIM_ODM"
+echo "preexisting_user_curve" > "$SIM_OPLUS/charging_thermal_config_default.txt"
+echo "odm_default" > "$SIM_ODM/charging_thermal_config_default.txt"
+echo "odm_hyper" > "$SIM_ODM/charging_hyper_mode_config.txt"
+
+# 模拟两次安装（含升级/重复安装）
+for _run in 1 2; do
+    touch "$SIM_OWN"
+    for _n in charging_thermal_config_default.txt charging_hyper_mode_config.txt; do
+        if [ ! -f "$SIM_OPLUS/$_n" ] && [ -f "$SIM_ODM/$_n" ]; then
+            cp -f "$SIM_ODM/$_n" "$SIM_OPLUS/$_n"
+            grep -qxF "$SIM_OPLUS/$_n" "$SIM_OWN" 2>/dev/null || echo "$SIM_OPLUS/$_n" >> "$SIM_OWN"
+        fi
+    done
+done
+
+OWN_LINES=$(wc -l < "$SIM_OWN" | tr -d ' ')
+# 模拟卸载（仅删 ownership.list 中的文件）
+while IFS= read -r _p || [ -n "$_p" ]; do
+    case "$_p" in
+        "$SIM_OPLUS"/*) rm -f "$_p" ;;
+    esac
+done < "$SIM_OWN"
+
+if [ "$OWN_LINES" = "1" ] && \
+   [ -f "$SIM_OPLUS/charging_thermal_config_default.txt" ] && \
+   [ "$(cat "$SIM_OPLUS/charging_thermal_config_default.txt")" = "preexisting_user_curve" ] && \
+   [ ! -f "$SIM_OPLUS/charging_hyper_mode_config.txt" ]; then
+    pass "T4 ownership.list preserves pre-existing files, deduplicates reinstall, cleans owned files"
+else
+    fail "T4 ownership.list simulation failed (lines=$OWN_LINES)"
+fi
+
+# ------------------------------------------------------------
+# T5: WebUI 拆分资源引用与防源码泄漏检查
+# ------------------------------------------------------------
+T5_ERR=0
+for req in "$MOD_DIR/webroot/index.html" "$MOD_DIR/webroot/assets/styles.css" "$MOD_DIR/webroot/assets/app.js" \
+           "$MOD_DIR/webroot/diag_collect.sh" "$MOD_DIR/webroot/features/svooc.sh" "$MOD_DIR/webroot/features/mtk_other.sh"; do
+    if [ ! -s "$req" ]; then
+        fail "T5 missing or empty required file: ${req#$REPO_ROOT/}"
+        T5_ERR=1
+    fi
+done
+if ! grep -q './assets/styles.css' "$MOD_DIR/webroot/index.html" || \
+   ! grep -q './assets/app.js' "$MOD_DIR/webroot/index.html"; then
+    fail "T5 index.html missing split asset references"
+    T5_ERR=1
+fi
+if [ "$T5_ERR" -eq 0 ]; then
+    pass "T5 WebUI split assets & feature modules integrity verified"
+fi
+
+# ------------------------------------------------------------
+# T6: chg_ctl.sh 加载子模块与 CLI 入口冒烟测试
+# ------------------------------------------------------------
+_usage=$(sh "$MOD_DIR/webroot/chg_ctl.sh" __invalid_cmd__ 2>&1 || true)
+case "$_usage" in
+    *"other_cpulimit_off"*"svooc_tune_apply"*)
+        pass "T6 chg_ctl.sh sources feature modules and dispatches cleanly"
+        ;;
+    *)
+        fail "T6 chg_ctl.sh dispatch smoke test failed: $_usage"
+        ;;
+esac
+
+log_line "========================================"
+log_line "Summary: PASS=$PASS  FAIL=$FAIL"
+
+if [ -n "$OUT_LOG" ]; then
+    printf '%s' "$LOG_BUF" > "$OUT_LOG"
+    echo "Test log written to: $OUT_LOG"
+fi
+
+[ "$FAIL" -eq 0 ]
