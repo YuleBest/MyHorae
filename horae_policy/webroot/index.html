@@ -2250,7 +2250,7 @@ html[data-theme="dark"] .md-nav-pill {
       <div class="card-hdr" style="margin-bottom:8px;gap:8px">
         <div style="min-width:0">
           <div class="card-title" style="font-size:15px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <span>全协议内核探进提速 (SVOOC / UFCS / PPS)</span>
+            <span>SVOOC 内核探进提速 (兼容 PPS / UFCS)</span>
             <span class="badge-tonal" id="svoocTuneBadge" style="font-size:10px;padding:1px 7px">检测中</span>
           </div>
           <div id="svoocTuneSub" style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:2px">原厂档位范围: --</div>
@@ -5762,7 +5762,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
     throw new Error(out.trim());
   }
   if (!silent) {
-    toast(`全协议探进已热加载 (启用=${en}, 忽略亮屏=${bypassLed}, 忽略慢充=${bypassSmart})`);
+    toast(`SVOOC 探进已热加载 (启用=${en}, 忽略亮屏=${bypassLed}, 忽略慢充=${bypassSmart})`);
   }
 }
 
