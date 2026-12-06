@@ -2594,6 +2594,7 @@ html[data-theme="dark"] .mode-slider {
         <div style="min-width:0">
           <div class="card-title" style="font-size:15px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
             <span>SVOOC 内核探进提速 (兼容 PPS / UFCS)</span>
+            <span class="badge-tonal" id="svoocKoBadge" style="font-size:10px;padding:1px 7px">KO 检测中</span>
             <span class="badge-tonal" id="svoocTuneBadge" style="font-size:10px;padding:1px 7px">检测中</span>
           </div>
           <div id="svoocTuneSub" style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:2px">原厂档位范围: --</div>
@@ -5297,41 +5298,61 @@ async function chgRefreshStatus() {
     }
     const svCard = $('svoocTuneCard');
     if (svCard) {
-      if (s.sv_ko || s.sv_loaded) {
-        svCard.style.display = '';
-        const svBadge = $('svoocTuneBadge');
-        const svSub = $('svoocTuneSub');
-        const svSw = $('svoocTuneSwitch');
-        const loaded = !!s.sv_loaded;
-        const en = Number(s.sv_en) === 1;
-        const ready = Number(s.sv_ready) === 1;
-        if (svBadge) {
-          svBadge.textContent = !loaded ? '模块未加载' : (en ? (ready ? '探进生效中' : '已启用 · 待插电探测') : '已加载 · 未启用');
-          svBadge.style.backgroundColor = (loaded && en) ? 'var(--md-primary-container)' : 'var(--md-surface-container-highest)';
-          svBadge.style.color = (loaded && en) ? 'var(--md-on-primary-container)' : 'var(--md-on-surface-variant)';
+      svCard.style.display = '';
+      const koBadge = $('svoocKoBadge');
+      const svBadge = $('svoocTuneBadge');
+      const svSub = $('svoocTuneSub');
+      const svSw = $('svoocTuneSwitch');
+      const hasKo = !!s.sv_ko;
+      const loaded = !!s.sv_loaded;
+      const en = Number(s.sv_en) === 1;
+      const ready = Number(s.sv_ready) === 1;
+      if (koBadge) {
+        if (loaded) {
+          koBadge.textContent = 'KO 已加载';
+          koBadge.style.backgroundColor = 'var(--chg-ok-bg)';
+          koBadge.style.color = 'var(--chg-ok)';
+        } else if (hasKo) {
+          koBadge.textContent = 'KO 未加载';
+          koBadge.style.backgroundColor = 'var(--md-error-container)';
+          koBadge.style.color = 'var(--md-error)';
+        } else {
+          koBadge.textContent = 'KO 缺失/未适配';
+          koBadge.style.backgroundColor = 'var(--md-error-container)';
+          koBadge.style.color = 'var(--md-error)';
         }
-        if (svSw && !chgIsBusy && !_chgSwitchesDirty) svSw.checked = en;
-        if (svSub) {
+      }
+      if (svBadge) {
+        svBadge.textContent = !loaded ? '未生效' : (en ? (ready ? '探进生效中' : '已启用 · 待插电') : '未启用');
+        svBadge.style.backgroundColor = (loaded && en) ? 'var(--md-primary-container)' : 'var(--md-surface-container-highest)';
+        svBadge.style.color = (loaded && en) ? 'var(--md-on-primary-container)' : 'var(--md-on-surface-variant)';
+      }
+      if (svSw && !chgIsBusy && !_chgSwitchesDirty) {
+        svSw.checked = loaded && en;
+        svSw.disabled = !hasKo && !loaded;
+      }
+      if (svSub) {
+        if (!hasKo && !loaded) {
+          svSub.textContent = '当前内核版本未找到匹配的 svooc_tune.ko';
+        } else {
           const isMa = Number(s.sv_max) > 100;
           const unit = isMa ? 'mA' : '档';
           const bnd = ready ? `[${s.sv_min}..${s.sv_max}${unit}] (原厂红线 ${(Number(s.sv_smax)/10).toFixed(1)}°C)` : '插电触发一次后自动探测';
           const cur = (loaded && en && ready && Number(s.sv_out) > 0) ? ` · 当前壳温 ${(Number(s.sv_temp)/10).toFixed(1)}°C → ${s.sv_out}${unit}` : '';
           svSub.textContent = `${isMa ? '原厂电流范围' : '原厂档位范围'}: ${bnd}${cur}`;
         }
-        if (!_svTuneUserEditing && !chgIsBusy) {
-          if ($('svStepsInput') && s.sv_steps) $('svStepsInput').value = s.sv_steps;
-          if ($('svHoldInput') && s.sv_hold !== undefined) $('svHoldInput').value = s.sv_hold;
-          if ($('svHystInput') && s.sv_hyst !== undefined) $('svHystInput').value = svDeciToStr(s.sv_hyst);
-          if ($('svSlopeInput') && s.sv_slope !== undefined) $('svSlopeInput').value = svDeciToStr(s.sv_slope);
-          if ($('svSafeTempInput') && s.sv_safe !== undefined) $('svSafeTempInput').value = svDeciToStr(s.sv_safe);
-          if ($('svBattTempInput') && s.sv_btemp !== undefined) $('svBattTempInput').value = svDeciToStr(s.sv_btemp);
-          if ($('svStopSocInput') && s.sv_soc !== undefined) $('svStopSocInput').value = s.sv_soc;
-          if ($('svApMaxInput') && s.sv_ap !== undefined) $('svApMaxInput').value = svDeciToStr(s.sv_ap);
-          if ($('svBypassLedSwitch') && s.sv_led !== undefined) $('svBypassLedSwitch').checked = Number(s.sv_led) === 1;
-          if ($('svBypassSmartSwitch') && s.sv_smart !== undefined) $('svBypassSmartSwitch').checked = Number(s.sv_smart) === 1;
-        }
-      } else {
-        svCard.style.display = 'none';
+      }
+      if ((hasKo || loaded) && !_svTuneUserEditing && !chgIsBusy) {
+        if ($('svStepsInput') && s.sv_steps) $('svStepsInput').value = s.sv_steps;
+        if ($('svHoldInput') && s.sv_hold !== undefined) $('svHoldInput').value = s.sv_hold;
+        if ($('svHystInput') && s.sv_hyst !== undefined) $('svHystInput').value = svDeciToStr(s.sv_hyst);
+        if ($('svSlopeInput') && s.sv_slope !== undefined) $('svSlopeInput').value = svDeciToStr(s.sv_slope);
+        if ($('svSafeTempInput') && s.sv_safe !== undefined) $('svSafeTempInput').value = svDeciToStr(s.sv_safe);
+        if ($('svBattTempInput') && s.sv_btemp !== undefined) $('svBattTempInput').value = svDeciToStr(s.sv_btemp);
+        if ($('svStopSocInput') && s.sv_soc !== undefined) $('svStopSocInput').value = s.sv_soc;
+        if ($('svApMaxInput') && s.sv_ap !== undefined) $('svApMaxInput').value = svDeciToStr(s.sv_ap);
+        if ($('svBypassLedSwitch') && s.sv_led !== undefined) $('svBypassLedSwitch').checked = Number(s.sv_led) === 1;
+        if ($('svBypassSmartSwitch') && s.sv_smart !== undefined) $('svBypassSmartSwitch').checked = Number(s.sv_smart) === 1;
       }
     }
     if (chgEditorMode === 'visual' && tempChanged && chgDraggingIdx === -1) chgRenderChart();
