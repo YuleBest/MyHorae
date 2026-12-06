@@ -21,6 +21,7 @@
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/power_supply.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/thermal.h>
 #include <linux/types.h>
@@ -46,19 +47,31 @@ static int rd_mem(void *dst, const void *src, size_t n)
 	return copy_from_kernel_nofault(dst, src, n);
 }
 
+static bool rd_u32_checked(unsigned long a, u32 *out)
+{
+	u32 v = 0;
+
+	if (rd_mem(&v, (const void *)a, sizeof(v)) != 0)
+		return false;
+	*out = v;
+	return true;
+}
+
+static bool rd_u64_checked(unsigned long a, unsigned long *out)
+{
+	unsigned long v = 0;
+
+	if (rd_mem(&v, (const void *)a, sizeof(v)) != 0)
+		return false;
+	*out = v;
+	return true;
+}
+
 static u32 rd_u32(unsigned long a)
 {
 	u32 v = 0;
 
 	rd_mem(&v, (const void *)a, 4);
-	return v;
-}
-
-static unsigned long rd_u64(unsigned long a)
-{
-	unsigned long v = 0;
-
-	rd_mem(&v, (const void *)a, sizeof(v));
 	return v;
 }
 
@@ -109,21 +122,18 @@ static int int_str(char *buf, int v)
 }
 
 /* ============================================================================
- * 自旋锁（关本地中断 + acquire/release，零额外导出符号依赖）
+ * 内核原生自旋锁（同时禁止抢占与本地中断，避免 PREEMPT 竞争卡死 CPU）
  * ==========================================================================*/
-static atomic_t tune_lockv = ATOMIC_INIT(0);
+static DEFINE_RAW_SPINLOCK(tune_lock_obj);
 
 static inline void tune_lock(unsigned long *flags)
 {
-	local_irq_save(*flags);
-	while (atomic_cmpxchg_acquire(&tune_lockv, 0, 1) != 0)
-		cpu_relax();
+	raw_spin_lock_irqsave(&tune_lock_obj, *flags);
 }
 
 static inline void tune_unlock(unsigned long flags)
 {
-	atomic_set_release(&tune_lockv, 0);
-	local_irq_restore(flags);
+	raw_spin_unlock_irqrestore(&tune_lock_obj, flags);
 }
 
 /* ============================================================================
@@ -266,19 +276,27 @@ static bool scan_strategy_get_data(unsigned long fn, struct strat_desc *sd, bool
 	return true;
 }
 
-static bool scan_puc_get_data(unsigned long fn)
+static bool scan_puc_get_data(unsigned long fn, bool *uses_x1_out)
 {
 	u32 w[160];
 	int i;
-	bool has_stride = false, has_tbl = false;
+	bool has_stride = false, has_tbl = false, uses_x1 = false;
 
-	if (!a64_entry_ok(rd_u32(fn)))
+	if (!rd_u32_checked(fn, &w[0]) || !a64_entry_ok(w[0]))
 		return false;
 
-	for (i = 0; i < 160; i++)
-		w[i] = rd_u32(fn + (unsigned long)i * 4);
+	for (i = 1; i < 160; i++) {
+		if (!rd_u32_checked(fn + (unsigned long)i * 4, &w[i]))
+			return false;
+	}
 
 	for (i = 0; i < 160; i++) {
+		if (i < 32 &&
+		    ((w[i] & 0xFFFFFFE0u) == 0xAA0103E0u || /* mov xN, x1 */
+		     (w[i] & 0xFE00001Fu) == 0xB4000001u || /* cbz/cbnz x1, ... */
+		     w[i] == 0xF100003Fu))                  /* cmp x1, #0 */
+			uses_x1 = true;
+
 		if ((w[i] & 0xFF800000u) == 0x52800000u &&
 		    ((w[i] >> 5) & 0xFFFFu) == CGCL_ROW_SZ) {
 			has_stride = true;
@@ -290,6 +308,8 @@ static bool scan_puc_get_data(unsigned long fn)
 				has_tbl = true;
 		}
 	}
+	if (uses_x1_out)
+		*uses_x1_out = uses_x1;
 	return has_stride && has_tbl;
 }
 
@@ -318,7 +338,6 @@ static int resolve_strategy_get_data(const char *anchor_sym, const char * const 
 	unsigned long reg_fn, desc;
 	unsigned long best_cand = 0;
 	int best_off = -1;
-	bool best_x1 = false;
 	struct strat_desc best_sd = *sd;
 	int off;
 
@@ -330,19 +349,19 @@ static int resolve_strategy_get_data(const char *anchor_sym, const char * const 
 			struct strat_desc tmp = *sd;
 			bool x1 = false;
 
-			if (is_puc ? scan_puc_get_data(direct)
-				   : scan_strategy_get_data(direct, &tmp, &x1)) {
+			if ((is_puc ? scan_puc_get_data(direct, &x1)
+				    : scan_strategy_get_data(direct, &tmp, &x1)) && x1) {
 				*sd = tmp;
 				sd->gd_addr = direct;
-				pr_info("svooc_tune: %s direct get_data=%px (rows=%#x t=%#x lvl=%#x x1=%d)\n",
+				pr_info("svooc_tune: %s direct get_data=%px (rows=%#x t=%#x lvl=%#x x1=1)\n",
 					anchor_sym, (void *)direct,
-					sd->rows_off, sd->last_temp_off, sd->cur_lvl_off, x1 ? 1 : 0);
+					sd->rows_off, sd->last_temp_off, sd->cur_lvl_off);
 				return 0;
 			}
 		}
 	}
 
-	/* 无符号机型兜底：解析 desc 结构体，扫完全部槽位并优先选使用 x1 (双参数) 的后位槽 */
+	/* 无符号机型兜底：严格要求双参数 x1 校验通过，否则拒绝注册（fail-closed） */
 	if (register_kprobe(&anchor))
 		return -ENOENT;
 	reg_fn = (unsigned long)anchor.addr;
@@ -356,33 +375,31 @@ static int resolve_strategy_get_data(const char *anchor_sym, const char * const 
 		return -EINVAL;
 
 	for (off = 0x10; off <= 0x70; off += 8) {
-		unsigned long cand = rd_u64(desc + (unsigned long)off);
+		unsigned long cand = 0;
 		struct strat_desc tmp = *sd;
 		bool x1 = false;
 
-		if (!kaddr_valid(cand) || (cand & 3))
+		if (!rd_u64_checked(desc + (unsigned long)off, &cand) ||
+		    !kaddr_valid(cand) || (cand & 3))
 			continue;
 		if (is_puc) {
-			if (scan_puc_get_data(cand)) {
+			if (scan_puc_get_data(cand, &x1) && x1) {
 				best_cand = cand;
 				best_off = off;
 			}
-		} else if (scan_strategy_get_data(cand, &tmp, &x1)) {
-			if (x1 || !best_x1) {
-				best_cand = cand;
-				best_off = off;
-				best_x1 = x1;
-				best_sd = tmp;
-			}
+		} else if (scan_strategy_get_data(cand, &tmp, &x1) && x1) {
+			best_cand = cand;
+			best_off = off;
+			best_sd = tmp;
 		}
 	}
 
 	if (best_cand) {
 		*sd = best_sd;
 		sd->gd_addr = best_cand;
-		pr_info("svooc_tune: %s get_data=%px (desc+%#x rows=%#x t=%#x lvl=%#x x1=%d)\n",
+		pr_info("svooc_tune: %s get_data=%px (desc+%#x rows=%#x t=%#x lvl=%#x x1=1)\n",
 			anchor_sym, (void *)best_cand, best_off,
-			sd->rows_off, sd->last_temp_off, sd->cur_lvl_off, best_x1 ? 1 : 0);
+			sd->rows_off, sd->last_temp_off, sd->cur_lvl_off);
 		return 0;
 	}
 	return -ENOENT;
@@ -393,19 +410,21 @@ static int resolve_strategy_get_data(const char *anchor_sym, const char * const 
  * ==========================================================================*/
 static void detect_bounds_locked(unsigned long ptr, struct strat_desc *sd, int max_val)
 {
-	unsigned long rows_ptr;
+	unsigned long rows_ptr = 0;
 	s32 row[5];
 	int i, min_l = 0x7fffffff, max_l = -1, max_t = -1;
 
 	if (sd->bounds.ready || !kaddr_valid(ptr) || (ptr & 7))
 		return;
 
-	rows_ptr = rd_u64(ptr + (unsigned long)sd->rows_off);
-	if (!kaddr_valid(rows_ptr) || (rows_ptr & 3))
+	if (!rd_u64_checked(ptr + (unsigned long)sd->rows_off, &rows_ptr) ||
+	    !kaddr_valid(rows_ptr) || (rows_ptr & 3))
 		return;
 
 	for (i = 0; i < CGCL_MAX_ROWS; i++) {
-		rd_mem(row, (const void *)(rows_ptr + (unsigned long)i * CGCL_ROW_SZ), CGCL_ROW_SZ);
+		if (rd_mem(row, (const void *)(rows_ptr + (unsigned long)i * CGCL_ROW_SZ),
+			   CGCL_ROW_SZ) != 0)
+			break;
 		if (row[0] < -400 || row[0] > 700 ||
 		    row[1] <= row[0] || row[1] > 750 ||
 		    row[2] <= 0 || row[2] > max_val ||
@@ -815,17 +834,26 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 	}
 
 	now_ns = ktime_get_boottime_ns();
-	shell_temp = (s32)rd_u32(ctx->cgcl + (unsigned long)sd->last_temp_off);
 	{
+		u32 raw_t = 0;
 		int ref_t = atomic_read(&g_cached_shell_temp);
+
+		if (!rd_u32_checked(ctx->cgcl + (unsigned long)sd->last_temp_off, &raw_t)) {
+			sm_cur_idx = -1;
+			tune_unlock(flags);
+			return 0;
+		}
+		shell_temp = (s32)raw_t;
 
 		if (ref_t <= 0 || ref_t > 750)
 			ref_t = btemp;
 		/* 运行时交叉校验：防止编译器重排导致 last_temp_off 与 cur_lvl_off 互换 */
 		if (ref_t >= 100 && abs(shell_temp - ref_t) > 150) {
-			s32 alt_temp = (s32)rd_u32(ctx->cgcl + (unsigned long)sd->cur_lvl_off);
+			u32 raw_alt = 0;
+			s32 alt_temp;
 
-			if (abs(alt_temp - ref_t) <= 150) {
+			if (rd_u32_checked(ctx->cgcl + (unsigned long)sd->cur_lvl_off, &raw_alt) &&
+			    abs((alt_temp = (s32)raw_alt) - ref_t) <= 150) {
 				int tmp_off = sd->last_temp_off;
 
 				sd->last_temp_off = sd->cur_lvl_off;
@@ -834,7 +862,7 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 				pr_info("svooc_tune: auto-swapped temp/lvl offsets (t=%#x lvl=%#x temp=%d ref=%d)\n",
 					sd->last_temp_off, sd->cur_lvl_off, shell_temp, ref_t);
 			} else {
-				/* 两个偏移均显著偏离真实参考温度，fail-safe 退回原厂 */
+				/* 两个偏移均读取失败或严重偏离真实参考温度，fail-safe 退回原厂 */
 				sm_cur_idx = -1;
 				tune_unlock(flags);
 				return 0;
