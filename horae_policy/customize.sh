@@ -6,8 +6,9 @@
 
 SKIPUNZIP=0
 
+_MOD_VER=$(sed -n 's/^version=//p' "$MODPATH/module.prop" 2>/dev/null | tr -d '\r')
 ui_print "========================================"
-ui_print "  Horae温控策略自定义 (v3.0)"
+ui_print "  Horae温控策略自定义 (${_MOD_VER:-v3.0})"
 ui_print "  作者: 汲水拾遗"
 ui_print "========================================"
 

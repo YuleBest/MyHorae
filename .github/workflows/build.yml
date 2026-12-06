@@ -2,6 +2,27 @@ name: Build SVOOC Tune & Pack Module
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: '指定模块版本号（如 v3.1，留空沿用 module.prop）'
+        required: false
+        type: string
+        default: ''
+      version_code:
+        description: '指定 versionCode（纯数字，留空且改了版本号时自动 +1）'
+        required: false
+        type: string
+        default: ''
+      publish_release:
+        description: '发布 GitHub Release 并同步更新 update.json（供模块在线更新）'
+        required: false
+        type: boolean
+        default: false
+      changelog:
+        description: '本次更新日志（留空则自动汇总最近提交）'
+        required: false
+        type: string
+        default: ''
   push:
     branches: [ main, master ]
     paths:
@@ -9,6 +30,9 @@ on:
       - 'chg_rust/**'
       - 'horae_policy/**'
       - '.github/workflows/build.yml'
+
+permissions:
+  contents: write
 
 jobs:
   build-ko:
@@ -181,6 +205,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download compiled .ko artifacts
         uses: actions/download-artifact@v4
@@ -188,8 +214,11 @@ jobs:
           pattern: svooc_tune-*
           path: collected_ko
 
-      - name: Assemble module files & read version
+      - name: Assemble module files & apply version
         id: meta
+        env:
+          IN_VER: ${{ inputs.version }}
+          IN_CODE: ${{ inputs.version_code }}
         run: |
           rm -rf stage_mod
           cp -a horae_policy stage_mod
@@ -202,10 +231,34 @@ jobs:
             cp -f "$d/svooc_tune.ko" "stage_mod/tools/ko/$ver/svooc_tune.ko"
             chmod 0644 "stage_mod/tools/ko/$ver/svooc_tune.ko"
           done
-          MOD_VER=$(sed -n 's/^version=//p' stage_mod/module.prop | tr -d '\r\n ')
-          MOD_VER="${MOD_VER:-v0.0}"
-          echo "version=${MOD_VER}" >> "$GITHUB_OUTPUT"
-          echo "Staged module version: ${MOD_VER}"
+          python3 - <<'PYEOF'
+          import os, re
+          prop_path = 'stage_mod/module.prop'
+          with open(prop_path, 'r', encoding='utf-8') as f:
+              text = f.read()
+          cur_ver = re.search(r'^version=(.+)$', text, re.M).group(1).strip()
+          cur_code = int(re.search(r'^versionCode=(\d+)$', text, re.M).group(1).strip())
+          in_ver = os.environ.get('IN_VER', '').strip()
+          in_code = os.environ.get('IN_CODE', '').strip()
+
+          mod_ver = in_ver if in_ver else cur_ver
+          if in_code.isdigit():
+              mod_code = int(in_code)
+          elif in_ver and in_ver != cur_ver:
+              mod_code = cur_code + 1
+          else:
+              mod_code = cur_code
+
+          text = re.sub(r'^version=.*$', f'version={mod_ver}', text, flags=re.M)
+          text = re.sub(r'^versionCode=.*$', f'versionCode={mod_code}', text, flags=re.M)
+          with open(prop_path, 'w', encoding='utf-8') as f:
+              f.write(text)
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f'version={mod_ver}\n')
+              out.write(f'version_code={mod_code}\n')
+          print(f'Staged module: version={mod_ver}, versionCode={mod_code}')
+          PYEOF
           ls -la stage_mod/ stage_mod/tools/ko/
 
       - name: Upload flashable KernelSU/Magisk module zip
@@ -214,3 +267,74 @@ jobs:
           name: Horae温控策略自定义_${{ steps.meta.outputs.version }}
           path: stage_mod/
           compression-level: 6
+
+      - name: Publish GitHub Release & sync update.json
+        if: ${{ inputs.publish_release == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MOD_VER: ${{ steps.meta.outputs.version }}
+          MOD_CODE: ${{ steps.meta.outputs.version_code }}
+          IN_CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          ZIP_NAME="Horae_Policy_${MOD_VER}.zip"
+          python3 - "$ZIP_NAME" <<'PYEOF'
+          import os, sys, zipfile
+          out = sys.argv[1]
+          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+              for root, _, fs in os.walk('stage_mod'):
+                  for fn in sorted(fs):
+                      p = os.path.join(root, fn)
+                      z.write(p, os.path.relpath(p, 'stage_mod'))
+          print('Packed release zip:', out)
+          PYEOF
+
+          if [ -n "$IN_CHANGELOG" ]; then
+            printf '## %s\n\n%s\n' "$MOD_VER" "$IN_CHANGELOG" > release_notes.md
+          else
+            {
+              echo "## ${MOD_VER}"
+              echo ""
+              git log -n 8 --pretty=format:'- %s (%h)'
+              echo ""
+            } > release_notes.md
+          fi
+
+          if gh release view "$MOD_VER" >/dev/null 2>&1; then
+            gh release edit "$MOD_VER" --title "Horae温控策略自定义 ${MOD_VER}" --notes-file release_notes.md
+            gh release upload "$MOD_VER" "$ZIP_NAME" --clobber
+          else
+            gh release create "$MOD_VER" "$ZIP_NAME" \
+              --title "Horae温控策略自定义 ${MOD_VER}" \
+              --notes-file release_notes.md
+          fi
+
+          ZIP_URL=$(gh release view "$MOD_VER" --json assets -q ".assets[] | select(.name == \"$ZIP_NAME\") | .url")
+          if [ -z "$ZIP_URL" ]; then
+            ZIP_URL="https://github.com/${{ github.repository }}/releases/download/${MOD_VER}/${ZIP_NAME}"
+          fi
+          echo "Release zipUrl: $ZIP_URL"
+
+          cp -f stage_mod/module.prop horae_policy/module.prop
+          cp -f release_notes.md changelog.md
+          python3 - "$MOD_VER" "$MOD_CODE" "$ZIP_URL" "${{ github.repository }}" <<'PYEOF'
+          import json, sys
+          ver, code, zip_url, repo = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+          data = {
+              "version": ver,
+              "versionCode": code,
+              "zipUrl": zip_url,
+              "changelog": f"https://raw.githubusercontent.com/{repo}/main/changelog.md",
+          }
+          with open('update.json', 'w', encoding='utf-8') as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write('\n')
+          PYEOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add horae_policy/module.prop update.json changelog.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): ${MOD_VER} [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
