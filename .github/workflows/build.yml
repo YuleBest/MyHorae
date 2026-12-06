@@ -176,9 +176,20 @@ jobs:
           KOUT="${{ github.workspace }}/kernel_tree/kout"
           mkdir -p "$KOUT"
           make -C "$KSRC" O="$KOUT" ARCH=arm64 LLVM=1 gki_defconfig
+          NEED_OLDDEF=0
           if [ "${{ matrix.page_size }}" = "16k" ]; then
             "$KSRC/scripts/config" --file "$KOUT/.config" -d ARM64_4K_PAGES -e ARM64_16K_PAGES
+            NEED_OLDDEF=1
+          fi
+          if [[ "${{ matrix.ver }}" == 6.12* ]]; then
+            "$KSRC/scripts/config" --file "$KOUT/.config" -e CFI_ICALL_NORMALIZE_INTEGERS
+            NEED_OLDDEF=1
+          fi
+          if [ "$NEED_OLDDEF" = "1" ]; then
             make -C "$KSRC" O="$KOUT" ARCH=arm64 LLVM=1 olddefconfig
+          fi
+          if [[ "${{ matrix.ver }}" == 6.12* ]]; then
+            grep -q '^CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y$' "$KOUT/.config"
           fi
           make -C "$KSRC" O="$KOUT" ARCH=arm64 LLVM=1 modules_prepare
           if [ -s kernel_tree/Module.symvers ]; then
