@@ -1032,8 +1032,9 @@ static bool is_known_votable_name(const char *s)
 {
 	static const char *const known[] = {
 		"VOOC_CURR", "PPS_CURR", "UFCS_CURR", "WIRED_FCC", "WIRED_ICL",
-		"VOOC_NOT_ALLOW", "COOL_DOWN", "CHG_DISABLE", "WIRED_CHARGING_DISABLE",
-		"WIRED_CHARGE_SUSPEND", "CHG_SUSPEND", "FV_MAX", "FV_MIN",
+		"VOOC_NOT_ALLOW", "VOOC_DISABLE", "COOL_DOWN", "CHG_DISABLE",
+		"WIRED_CHARGING_DISABLE", "WIRED_CHARGE_SUSPEND", "CHG_SUSPEND",
+		"FV_MAX", "FV_MIN",
 	};
 	int i;
 
@@ -1095,7 +1096,7 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	char vname[28];
 	char cname[28];
 	int soc, btemp, stemp, stop_s, batt_max, safe_max;
-	bool is_vooc_allow, is_cool_down;
+	bool is_vooc_allow, is_vooc_disable, is_cool_down;
 
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !kaddr_valid(client_ptr))
 		return 0;
@@ -1113,8 +1114,9 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 
 	is_vooc_allow = (strcmp(vname, "VOOC_NOT_ALLOW") == 0);
+	is_vooc_disable = (strcmp(vname, "VOOC_DISABLE") == 0);
 	is_cool_down = (strcmp(vname, "COOL_DOWN") == 0);
-	if (!is_vooc_allow && !is_cool_down && !is_curr_votable(vname))
+	if (!is_vooc_allow && !is_vooc_disable && !is_cool_down && !is_curr_votable(vname))
 		return 0;
 
 	if (rd_str(cname, (const void *)client_ptr, sizeof(cname)) != 0)
@@ -1122,8 +1124,24 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 
 	if (is_vooc_allow) {
 		if (strcmp(cname, "WARM_SOC_VOTER") == 0 ||
-		    strcmp(cname, "WARM_VOL_VOTER") == 0)
-			regs->regs[2] = 0;
+		    strcmp(cname, "WARM_VOL_VOTER") == 0 ||
+		    strcmp(cname, "WARM_FULL_VOTER") == 0) {
+			stemp = atomic_read(&g_cached_shell_temp);
+			safe_max = READ_ONCE(g_active_cfg.max_safe_temp);
+			if (stemp < safe_max)
+				regs->regs[2] = 0;
+		}
+		return 0;
+	}
+
+	if (is_vooc_disable) {
+		if (strcmp(cname, "WARM_FULL_VOTER") == 0 ||
+		    strcmp(cname, "SHELL_TEMP_VOTER") == 0) {
+			stemp = atomic_read(&g_cached_shell_temp);
+			safe_max = READ_ONCE(g_active_cfg.max_safe_temp);
+			if (stemp < safe_max)
+				regs->regs[2] = 0;
+		}
 		return 0;
 	}
 
