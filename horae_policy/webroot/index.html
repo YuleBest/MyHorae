@@ -2173,6 +2173,23 @@ html[data-theme="dark"] .mode-slider {
       </div>
     </div>
 
+    <div class="md-card" style="padding:14px 16px">
+      <div class="card-hdr" style="margin-bottom:0;gap:8px">
+        <div style="min-width:0">
+          <div class="card-title" style="font-size:15px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span>CPU 限频保护 (cpulimit)</span>
+            <span class="badge-tonal" id="sysCpulimitBadge" style="font-size:10px;padding:1px 7px">检测中</span>
+          </div>
+          <div id="sysCpulimitSub" style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:3px">persist.vendor.enable.cpulimit: --</div>
+          <div style="font-size:11px;color:var(--md-warn);margin-top:4px;font-weight:500">注意：关闭可能导致游戏功耗异常升高、机身发热加剧</div>
+        </div>
+        <label class="md-switch" title="开启=启用原厂 cpulimit 限频保护；关闭=解除 cpulimit（可能导致游戏功耗异常升高）">
+          <input type="checkbox" id="sysCpulimitSwitch" checked onchange="sysToggleCpulimit(this.checked)">
+          <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+
     <div class="md-card">
       <div class="card-hdr">
         <span class="card-title">传感器容错与大数据参数</span>
@@ -2278,8 +2295,8 @@ html[data-theme="dark"] .mode-slider {
           </div>
           <div style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:2px">单进程无挂载注入 · /data/oplus_lib/</div>
         </div>
-        <label class="md-switch" title="开启/关闭充电曲线注入（关闭后将重启充电服务且不注入）">
-          <input type="checkbox" id="chgEnableSwitch" onchange="chgToggleEnable(this.checked)">
+        <label class="md-switch" title="切换后点击右下角「部署」生效（开启=注入自定义曲线，关闭=重启充电服务且不注入）">
+          <input type="checkbox" id="chgEnableSwitch" onchange="chgMarkPending()">
           <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
         </label>
       </div>
@@ -2346,12 +2363,12 @@ html[data-theme="dark"] .mode-slider {
           </div>
           <div id="svoocTuneSub" style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:2px">原厂档位范围: --</div>
         </div>
-        <label class="md-switch" title="启用/停用内核态拟合壳温探进式阶梯（不改电压与老化策略）">
-          <input type="checkbox" id="svoocTuneSwitch" onchange="svoocTuneToggle(this.checked)">
+        <label class="md-switch" title="切换后点击右下角「部署」生效（不改电压与老化策略）">
+          <input type="checkbox" id="svoocTuneSwitch" onchange="chgMarkPending()">
           <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
         </label>
       </div>
-      <div style="display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--md-outline-variant);font-size:12px" oninput="_svTuneUserEditing=true">
+      <div style="display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--md-outline-variant);font-size:12px" oninput="chgMarkPending()">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <span style="color:var(--md-on-surface-variant)" title="温度单位为 0.1°C（如 405 代表 40.5°C），按温度升序排列">壳温(0.1°C):档位</span>
           <input type="text" id="svStepsInput" class="num-input" style="flex:1;min-width:170px;text-align:left;padding:4px 8px" value="405:22,415:18,425:15,435:12" placeholder="405:22,415:18,425:15,435:12">
@@ -2389,15 +2406,15 @@ html[data-theme="dark"] .mode-slider {
         <div style="display:flex;flex-direction:column;gap:6px;padding:6px 8px;border-radius:10px;background:var(--md-surface-container-low)">
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">
             <span style="font-size:12px">忽略亮屏限流 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(拦截 LED_ON_VOTER)</span></span>
-            <input type="checkbox" id="svBypassLedSwitch" onchange="svoocTuneApply()" style="accent-color:var(--md-primary);width:16px;height:16px">
+            <input type="checkbox" id="svBypassLedSwitch" onchange="chgMarkPending()" style="accent-color:var(--md-primary);width:16px;height:16px">
           </label>
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">
             <span style="font-size:12px">忽略智能/夜间慢充 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(拦截 BCC / SLOW_CHG_VOTER)</span></span>
-            <input type="checkbox" id="svBypassSmartSwitch" checked onchange="svoocTuneApply()" style="accent-color:var(--md-primary);width:16px;height:16px">
+            <input type="checkbox" id="svBypassSmartSwitch" checked onchange="chgMarkPending()" style="accent-color:var(--md-primary);width:16px;height:16px">
           </label>
         </div>
         <div style="font-size:11px;color:var(--md-on-surface-variant);margin-top:2px">
-          开关切换即时生效；数值参数修改后点击右下角「部署」一并保存并热加载（持久化于 /data/adb/horae_policy/svooc_tune.conf）
+          本页所有开关与参数修改后，均需点击右下角「部署」按钮才会统一生效并持久化（/data/adb/horae_policy/svooc_tune.conf）
         </div>
       </div>
     </div>
@@ -2411,8 +2428,8 @@ html[data-theme="dark"] .mode-slider {
           </div>
           <div id="mtkChgSub" style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:3px">劫持 thermal_core · 解除主板 ap_ntc 43℃ 充电限流（非联发科平台自动置灰）</div>
         </div>
-        <label class="md-switch" title="开启后无挂载劫持 thermal_core 并关闭 [charger-cooler] 限流">
-          <input type="checkbox" id="mtkChgDisableSwitch" onchange="mtkChgToggle(this.checked)">
+        <label class="md-switch" title="切换后点击右下角「部署」生效">
+          <input type="checkbox" id="mtkChgDisableSwitch" onchange="chgMarkPending()">
           <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
         </label>
       </div>
@@ -3256,6 +3273,7 @@ function switchPane(paneId, btn, fromDrag) {
       chgEnsureInit();
       if (chgParsedSections.length > 0) chgSyncRawFromUi(true);
       loadBackups();
+      sysRefreshCpulimit();
     } else if (paneId === 'paneCharging') {
       chgEnsureInit();
       chgStartPolling();
@@ -3269,7 +3287,7 @@ function switchPane(paneId, btn, fromDrag) {
 const PANE_DEPLOY_META = {
   paneThresholds: { name: '温控阈值', action: () => deploySection('thresholds') },
   paneFitting:    { name: '壳温拟合', action: () => deploySection('fitting') },
-  paneCharging:   { name: '充电曲线', action: () => chgSaveAndReload() },
+  paneCharging:   { name: '充电控制', action: () => chgSaveAndReload() },
   paneOther:      { name: '其他温控', action: () => otherApplyFpsgo() },
   paneSystem:     { name: '系统设置', action: () => deploySection('system') },
 };
@@ -4766,7 +4784,7 @@ async function chgRefreshStatus() {
     chgLiveTempDeci = nextTemp;
     chgRenderMetrics();
     const sw = $('chgEnableSwitch');
-    if (sw && !chgIsBusy) sw.checked = !!s.injected;
+    if (sw && !chgIsBusy && !_chgSwitchesDirty) sw.checked = !!s.injected;
     const badge = $('chgInjectBadge');
     if (badge) {
       if (s.injected) {
@@ -4788,7 +4806,7 @@ async function chgRefreshStatus() {
         const mtkSw = $('mtkChgDisableSwitch');
         if (mtkSw) {
           mtkSw.disabled = false;
-          if (!chgIsBusy) mtkSw.checked = !!s.mtk_chg_disabled;
+          if (!chgIsBusy && !_chgSwitchesDirty) mtkSw.checked = !!s.mtk_chg_disabled;
         }
         const mtkBadge = $('mtkChgBadge');
         if (mtkBadge) {
@@ -4880,7 +4898,7 @@ async function chgRefreshStatus() {
           svBadge.style.backgroundColor = (loaded && en) ? 'var(--md-primary-container)' : 'var(--md-surface-container-highest)';
           svBadge.style.color = (loaded && en) ? 'var(--md-on-primary-container)' : 'var(--md-on-surface-variant)';
         }
-        if (svSw && !chgIsBusy) svSw.checked = en;
+        if (svSw && !chgIsBusy && !_chgSwitchesDirty) svSw.checked = en;
         if (svSub) {
           const isMa = Number(s.sv_max) > 100;
           const unit = isMa ? 'mA' : '档';
@@ -5980,6 +5998,55 @@ async function otherResetFpsgo() {
   }
 }
 
+let _chgSwitchesDirty = false;
+
+function chgMarkPending() {
+  _chgSwitchesDirty = true;
+  _svTuneUserEditing = true;
+  const fab = $('mainFab');
+  if (fab) fab.classList.add('is-dirty');
+}
+
+async function sysRefreshCpulimit() {
+  try {
+    const out = await chgKsuExec(`sh "${CHG_CTL}" other_status`);
+    const s = JSON.parse(out.trim());
+    const enabled = !s.cpulimit_disabled;
+    const sw = $('sysCpulimitSwitch');
+    const badge = $('sysCpulimitBadge');
+    const sub = $('sysCpulimitSub');
+    if (sw) sw.checked = enabled;
+    if (badge) {
+      badge.textContent = enabled ? '原厂已开启' : '已关闭限频';
+      badge.style.backgroundColor = enabled ? 'var(--md-primary-container)' : 'var(--md-warn-container)';
+      badge.style.color = enabled ? 'var(--md-on-primary-container)' : 'var(--md-warn)';
+    }
+    if (sub) {
+      const pText = s.cpulimit_prop ? s.cpulimit_prop : '未设置';
+      const nText = s.cpulimit_node_supported ? `disable_cpufreq_limit=${s.cpulimit_node_val}` : '无内核节点';
+      sub.textContent = `${nText} · prop=${pText}`;
+    }
+  } catch (e) {
+    if ($('sysCpulimitBadge')) $('sysCpulimitBadge').textContent = '读取失败';
+  }
+}
+
+async function sysToggleCpulimit(enabled) {
+  try {
+    const cmd = enabled ? 'other_cpulimit_on' : 'other_cpulimit_off';
+    const out = await chgKsuExec(`sh "${CHG_CTL}" ${cmd}`);
+    if (out && out.includes('ERR:')) {
+      toast(out.trim());
+    } else {
+      toast(enabled ? '已开启 cpulimit 限频保护' : '已关闭 cpulimit（注意游戏功耗可能异常升高）');
+    }
+    await sysRefreshCpulimit();
+  } catch (e) {
+    toast('操作失败: ' + e.message);
+    await sysRefreshCpulimit();
+  }
+}
+
 async function chgSaveAndReload() {
   if (chgIsBusy) return;
   for (const sec of chgParsedSections) {
@@ -5992,15 +6059,32 @@ async function chgSaveAndReload() {
   }
   chgSetBusy(true);
   const fabTxt = $('fabText');
-  if (fabTxt) fabTxt.textContent = '部署充电曲线中...';
+  if (fabTxt) fabTxt.textContent = '部署充电控制中...';
   try {
     const text = chgSerializeVisualToText();
     const b64 = chgToBase64(text);
     await chgKsuExec(`sh "${CHG_CTL}" save "${chgCurrentFile}" "${b64}"`);
-    const rel = await chgKsuExec(`sh "${CHG_CTL}" reload`);
+
+    const chgSw = $('chgEnableSwitch');
+    const wantInject = chgSw ? !!chgSw.checked : true;
+    let rel = '';
+    if (wantInject) {
+      await chgKsuExec(`sh "${CHG_CTL}" enable`);
+      rel = await chgKsuExec(`sh "${CHG_CTL}" reload`);
+    } else {
+      rel = await chgKsuExec(`sh "${CHG_CTL}" disable`);
+    }
+
+    const mtkSw = $('mtkChgDisableSwitch');
+    if (mtkSw && !mtkSw.disabled && chgLastStatus && chgLastStatus.mtk_supported) {
+      const wantMtkDis = !!mtkSw.checked;
+      if (wantMtkDis !== !!chgLastStatus.mtk_chg_disabled) {
+        await chgKsuExec(`sh "${CHG_CTL}" ${wantMtkDis ? 'mtk_disable' : 'mtk_enable'}`);
+      }
+    }
+
     const svCard = $('svoocTuneCard');
     if (svCard && svCard.style.display !== 'none') {
-      // 只在参数完整时才热加载探进配置；参数不完整不应连带把「曲线已保存」判为失败
       let svApplied = true;
       try {
         await svoocTuneApplyCore(undefined, true);
@@ -6008,14 +6092,19 @@ async function chgSaveAndReload() {
         svApplied = false;
         logOut('探进参数未应用: ' + e.message);
       }
-      toast(svApplied ? '已保存曲线与探进参数并热重载' : '曲线已保存；探进参数不完整，未应用');
+      toast(svApplied ? '已部署充电开关、曲线与探进参数' : '充电开关与曲线已部署；探进参数不完整，未应用');
     } else {
-      toast('已保存并重载: ' + (rel.trim() || 'OK'));
+      toast('已部署充电控制: ' + (rel.trim() || 'OK'));
     }
+
+    _chgSwitchesDirty = false;
+    _svTuneUserEditing = false;
+    const fab = $('mainFab');
+    if (fab) fab.classList.remove('is-dirty');
     await chgLoadFile(chgCurrentFile, 'current');
     await chgRefreshStatus();
   } catch (e) {
-    toast('保存/重载失败: ' + e.message);
+    toast('部署失败: ' + e.message);
   } finally {
     if (fabTxt && $('paneCharging') && $('paneCharging').classList.contains('active')) {
       fabTxt.textContent = `部署${PANE_DEPLOY_META.paneCharging.name}`;
