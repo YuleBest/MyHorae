@@ -1348,6 +1348,517 @@ pre.log-box {
   fill: currentColor;
 }
 #paneCharging .chg-del-btn:active { transform: scale(0.92); }
+/* ==================== Apple Liquid Glass Visual System ==================== */
+:root,
+html[data-theme="light"] {
+  color-scheme: light;
+
+  /* Apple Liquid Glass Design Tokens (Light) */
+  --bg:        #f5f5f7;
+  --surface:   #ffffff;
+  --hover:     #fbfbfd;
+  --text:      #1d1d1f;
+  --text-body: #424245;
+  --text-2:    #6e6e73;
+  --text-3:    #86868b;
+  --text-4:    #aeaeb2;
+  --faint:     #d2d2d7;
+  --hairline:  rgba(0, 0, 0, 0.07);
+  --track:     #e8e8ed;
+
+  --accent:      #0071e3;
+  --accent-link: #0066cc;
+  --indigo:      #5e5ce6;
+  --heat:        #ff6b00;
+  --heat-bg:     rgba(255, 107, 0, 0.10);
+  --live:        #30d158;
+  --grad-cta:    linear-gradient(135deg, #0071e3 0%, #5e5ce6 100%);
+
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display',
+          'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --r-pill:  999px;
+  --r-chip:  8px;
+  --r-thumb: 12px;
+  --r-card:  18px;
+  --r-panel: 22px;
+  --r-hero:  26px;
+  --r-sheet: 16px;
+
+  --sh-card:    0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.05);
+  --sh-panel:   0 1px 3px rgba(0, 0, 0, 0.05), 0 14px 40px rgba(0, 0, 0, 0.05);
+  --sh-cta:     0 12px 32px rgba(0, 113, 227, 0.26);
+  --sh-overlay: 0 2px 8px rgba(0, 0, 0, 0.10), 0 30px 80px rgba(0, 0, 0, 0.22);
+
+  --ease-spring:    cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+
+  /* Liquid Glass Colorless Rim & Mesh Tokens (Light) */
+  --glass-tint-top:          rgba(255, 255, 255, 0.34);
+  --glass-tint-bottom:       rgba(235, 237, 242, 0.22);
+  --glass-tint-top-hover:    rgba(255, 255, 255, 0.48);
+  --glass-tint-bottom-hover: rgba(235, 237, 242, 0.32);
+  --glass-rim-top:           rgba(255, 255, 255, 0.72);
+  --glass-rim-hairline:      rgba(255, 255, 255, 0.24);
+  --glass-rim-bottom:        rgba(255, 255, 255, 0.10);
+  --glass-border:            rgba(30, 33, 45, 0.11);
+  --glass-shadow:            0 10px 30px rgba(30, 33, 45, 0.10);
+  --glass-menu-surface:      #f6f7f9;
+  --glass-menu-shadow:       0 12px 32px rgba(20, 22, 30, 0.14), 0 4px 10px rgba(20, 22, 30, 0.07);
+  --glass-modal-tint:        rgba(255, 255, 255, 0.78);
+  --glass-scrim:             rgba(20, 22, 30, 0.34);
+
+  --glass-mesh-violet:        rgba(139, 92, 246, 0.16);
+  --glass-mesh-pink:          rgba(236, 72, 153, 0.12);
+  --glass-mesh-cyan:          rgba(6, 182, 212, 0.12);
+  --glass-mesh-corner-top:    rgba(0, 113, 227, 0.07);
+  --glass-mesh-corner-bottom: rgba(94, 92, 230, 0.08);
+
+  /* Map legacy MD3 variables cleanly to Apple palette */
+  --md-background:                 var(--bg);
+  --md-on-background:              var(--text);
+  --md-surface:                    var(--bg);
+  --md-surface-container-lowest:   var(--surface);
+  --md-surface-container-low:      #f5f5f7;
+  --md-surface-container:          #efeff4;
+  --md-surface-container-high:     #e8e8ed;
+  --md-surface-container-highest:  #e5e5ea;
+  --md-on-surface:                 var(--text);
+  --md-on-surface-variant:         var(--text-2);
+  --md-outline:                    var(--text-3);
+  --md-outline-variant:            var(--hairline);
+  --md-primary:                    var(--accent);
+  --md-on-primary:                 #ffffff;
+  --md-primary-container:          rgba(0, 113, 227, 0.11);
+  --md-on-primary-container:       var(--accent-link);
+  --md-secondary-container:        rgba(0, 0, 0, 0.055);
+  --md-on-secondary-container:     var(--text);
+  --md-error:                      #ff3b30;
+  --md-on-error:                   #ffffff;
+  --md-error-container:            rgba(255, 59, 48, 0.12);
+  --md-on-error-container:         #c92a2a;
+  --md-warn:                       var(--heat);
+  --md-warn-container:             var(--heat-bg);
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg:        #0a0a0c;
+  --surface:   #1c1c1e;
+  --hover:     #242426;
+  --text:      #f5f5f7;
+  --text-body: #d1d1d6;
+  --text-2:    #a1a1a6;
+  --text-3:    #8e8e93;
+  --text-4:    #636366;
+  --faint:     #3a3a3c;
+  --hairline:  rgba(255, 255, 255, 0.09);
+  --track:     #38383a;
+
+  --accent:      #0a84ff;
+  --accent-link: #409cff;
+  --heat:        #ff9f0a;
+  --heat-bg:     rgba(255, 159, 10, 0.16);
+  --live:        #30d158;
+
+  --sh-card:    0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px rgba(0, 0, 0, 0.32);
+  --sh-panel:   0 1px 3px rgba(0, 0, 0, 0.34), 0 16px 40px rgba(0, 0, 0, 0.42);
+  --sh-cta:     0 14px 36px rgba(10, 132, 255, 0.32);
+  --sh-overlay: 0 2px 10px rgba(0, 0, 0, 0.42), 0 32px 84px rgba(0, 0, 0, 0.62);
+
+  --glass-tint-top:          rgba(255, 255, 255, 0.08);
+  --glass-tint-bottom:       rgba(179, 179, 179, 0.05);
+  --glass-tint-top-hover:    rgba(255, 255, 255, 0.13);
+  --glass-tint-bottom-hover: rgba(179, 179, 179, 0.09);
+  --glass-rim-top:           rgba(255, 255, 255, 0.42);
+  --glass-rim-hairline:      rgba(255, 255, 255, 0.10);
+  --glass-rim-bottom:        rgba(255, 255, 255, 0.05);
+  --glass-border:            rgba(255, 255, 255, 0.12);
+  --glass-shadow:            0 18px 40px rgba(0, 0, 0, 0.42);
+  --glass-menu-surface:      #1c1c1e;
+  --glass-menu-shadow:       0 16px 40px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.35);
+  --glass-modal-tint:        rgba(22, 22, 26, 0.72);
+  --glass-scrim:             rgba(0, 0, 0, 0.56);
+
+  --glass-mesh-violet:        rgba(139, 92, 246, 0.24);
+  --glass-mesh-pink:          rgba(236, 72, 153, 0.18);
+  --glass-mesh-cyan:          rgba(6, 182, 212, 0.16);
+  --glass-mesh-corner-top:    rgba(10, 132, 255, 0.14);
+  --glass-mesh-corner-bottom: rgba(94, 92, 230, 0.24);
+
+  --md-background:                 var(--bg);
+  --md-on-background:              var(--text);
+  --md-surface:                    var(--bg);
+  --md-surface-container-lowest:   #141416;
+  --md-surface-container-low:      rgba(255, 255, 255, 0.045);
+  --md-surface-container:          #242426;
+  --md-surface-container-high:     #2c2c2e;
+  --md-surface-container-highest:  #3a3a3c;
+  --md-on-surface:                 var(--text);
+  --md-on-surface-variant:         var(--text-2);
+  --md-outline:                    var(--text-3);
+  --md-outline-variant:            var(--hairline);
+  --md-primary:                    var(--accent);
+  --md-on-primary:                 #ffffff;
+  --md-primary-container:          rgba(10, 132, 255, 0.18);
+  --md-on-primary-container:       #64b5ff;
+  --md-secondary-container:        rgba(255, 255, 255, 0.08);
+  --md-on-secondary-container:     var(--text);
+  --md-error:                      #ff453a;
+  --md-on-error:                   #ffffff;
+  --md-error-container:            rgba(255, 69, 58, 0.18);
+  --md-on-error-container:         #ff8a80;
+  --md-warn:                       var(--heat);
+  --md-warn-container:             var(--heat-bg);
+}
+
+/* 1. Ambient Mesh Backdrop (required so refracting glass has color to bend) */
+body {
+  position: relative;
+  isolation: isolate;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  padding: 0 0 112px;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(38rem 30rem at 38% 28%, var(--glass-mesh-violet), transparent 62%),
+    radial-gradient(32rem 28rem at 68% 48%, var(--glass-mesh-pink), transparent 64%),
+    radial-gradient(36rem 32rem at 46% 72%, var(--glass-mesh-cyan), transparent 64%),
+    radial-gradient(56rem 36rem at 10% -8%, var(--glass-mesh-corner-top), transparent 60%),
+    radial-gradient(48rem 34rem at 94% 108%, var(--glass-mesh-corner-bottom), transparent 60%);
+}
+
+/* 2. Sticky Top Bar — Liquid Glass overlap tier */
+.top-app-bar {
+  position: sticky;
+  top: 0;
+  z-index: 80;
+  padding: 12px 18px;
+  background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
+  border-bottom: 1px solid var(--hairline);
+  box-shadow: inset 0 -1px 0 var(--glass-rim-bottom);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+.app-bar-title h1 {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.app-bar-sub {
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 3. Unified Apple Content Surfaces (solid clean surface + hairline, NOT over-glassed) */
+.md-card,
+.tz-card {
+  background: var(--surface) !important;
+  border: 1px solid var(--hairline) !important;
+  border-radius: var(--r-panel) !important;
+  box-shadow: var(--sh-card) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition: transform 0.2s var(--ease-out-quart), box-shadow 0.2s var(--ease-out-quart);
+}
+.card-title,
+.tz-card-name {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+.card-desc {
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
+/* Inner cells & rows: calm hairline/tonal separation, no heavy nested borders */
+.tele-cell,
+.sensor-item,
+.tz-coeff-cell,
+.slider-box {
+  background: var(--md-surface-container-low) !important;
+  border: 1px solid var(--hairline) !important;
+  border-radius: var(--r-thumb) !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+.tele-val,
+.sensor-val,
+.tz-card-live,
+.lvl-num,
+.num-input,
+.step-in,
+.coeff-in {
+  font-variant-numeric: tabular-nums;
+}
+.tele-label {
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+.tele-val {
+  color: var(--text);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.lvl-row {
+  background: transparent !important;
+  border: none !important;
+  border-top: 1px solid var(--hairline) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+.lvl-row:first-of-type {
+  border-top-color: transparent !important;
+}
+
+/* Inputs */
+.num-input,
+.step-in,
+.coeff-in,
+.proto-select {
+  background: var(--md-surface-container-low) !important;
+  border: 1px solid var(--hairline) !important;
+  border-radius: 10px !important;
+  color: var(--text) !important;
+  font-family: var(--font);
+  transition: border-color 0.16s var(--ease-out-quart), box-shadow 0.16s var(--ease-out-quart);
+}
+.num-input:focus,
+.step-in:focus,
+.coeff-in:focus,
+.proto-select:focus {
+  outline: none;
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.16) !important;
+}
+
+/* 4. Buttons, Chips & Apple Segmented Pills */
+button {
+  border-radius: var(--r-pill);
+  font-family: var(--font);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  transition: transform 0.16s var(--ease-out-quart), opacity 0.16s, background-color 0.16s;
+}
+button:active {
+  transform: scale(0.96);
+}
+button.filled {
+  background: var(--accent);
+  color: #ffffff;
+}
+button.icon-btn {
+  border-radius: var(--r-pill);
+  background: var(--md-secondary-container);
+  color: var(--text);
+  border: 1px solid var(--hairline);
+}
+.badge-tonal,
+.tag-pill {
+  border-radius: var(--r-pill) !important;
+  border: 1px solid var(--hairline);
+  backdrop-filter: blur(6px) saturate(125%);
+  -webkit-backdrop-filter: blur(6px) saturate(125%);
+  font-weight: 600;
+}
+.md-seg-switch,
+.mode-slider {
+  border-radius: var(--r-pill) !important;
+  background: var(--md-surface-container-low) !important;
+  border: 1px solid var(--hairline) !important;
+  padding: 3px !important;
+}
+.md-seg-opt,
+.mode-opt {
+  border-radius: var(--r-pill) !important;
+  color: var(--text-2);
+  font-weight: 600;
+}
+.md-seg-opt.active,
+.mode-opt.active {
+  color: var(--text);
+}
+
+/* 5. Authentic Apple iOS/macOS Switch */
+.md-switch {
+  width: 50px !important;
+  height: 30px !important;
+}
+.md-switch-track {
+  border-radius: var(--r-pill) !important;
+  background: var(--track) !important;
+  border: 1px solid var(--hairline) !important;
+  transition: background-color 0.24s var(--ease-spring) !important;
+}
+.md-switch-thumb {
+  width: 24px !important;
+  height: 24px !important;
+  top: 2px !important;
+  left: 2px !important;
+  border-radius: 50% !important;
+  background: #ffffff !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), 0 0 1px rgba(0, 0, 0, 0.10) !important;
+  transition: transform 0.26s var(--ease-spring) !important;
+}
+.md-switch input:checked + .md-switch-track {
+  background: var(--live) !important;
+  border-color: transparent !important;
+}
+.md-switch input:checked + .md-switch-track .md-switch-thumb {
+  transform: translateX(20px) !important;
+  background: #ffffff !important;
+}
+
+/* 6. Floating Bottom Navigation Dock — True Liquid Glass + SVG Refraction */
+.md-navbar {
+  border-radius: var(--r-pill);
+  background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    var(--glass-shadow),
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 0 0 1px var(--glass-rim-hairline),
+    inset 0 -1px 0 var(--glass-rim-bottom);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+}
+.md-navbar::before {
+  display: none;
+}
+.md-nav-pill {
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  transition: transform 0.38s var(--ease-spring), background 0.2s, box-shadow 0.2s;
+}
+html[data-theme="dark"] .md-nav-pill {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+.md-nav-item {
+  background: transparent !important;
+  border: none !important;
+  color: var(--text-2);
+}
+.md-nav-item.active {
+  color: var(--accent);
+}
+
+/* 7. Floating Deploy CTA FAB — Branded Liquid Glass */
+.md-efab {
+  height: 50px;
+  padding: 0 20px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
+  color: var(--text);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    var(--glass-shadow),
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 0 0 1px var(--glass-rim-hairline),
+    inset 0 -1px 0 var(--glass-rim-bottom);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  transition: transform 0.22s var(--ease-spring), box-shadow 0.22s var(--ease-out-quart), background 0.2s;
+}
+.md-efab.is-dirty {
+  background: linear-gradient(155deg, rgba(0, 113, 227, 0.82), rgba(94, 92, 230, 0.78));
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.35);
+  box-shadow:
+    var(--sh-cta),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.15);
+}
+.md-efab:active {
+  transform: scale(0.95);
+}
+
+/* 8. Popover & Modal — Menu Tier & Modal Tier with Spring Materialize */
+.monet-picker {
+  background: color-mix(in srgb, var(--glass-menu-surface) 62%, transparent) !important;
+  border: 1px solid var(--glass-border) !important;
+  border-radius: var(--r-card) !important;
+  box-shadow: var(--glass-menu-shadow), inset 0 1px 0 var(--glass-rim-top) !important;
+  backdrop-filter: blur(22px) saturate(150%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(150%) !important;
+}
+.md-modal-backdrop {
+  background: var(--glass-scrim) !important;
+  backdrop-filter: blur(6px) !important;
+  -webkit-backdrop-filter: blur(6px) !important;
+}
+.md-modal {
+  border-radius: var(--r-hero) !important;
+  background:
+    linear-gradient(180deg, var(--glass-modal-tint), var(--glass-modal-tint)),
+    linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom)) !important;
+  border: 1px solid var(--glass-border) !important;
+  box-shadow:
+    var(--sh-overlay),
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 0 0 1px var(--glass-rim-hairline),
+    inset 0 -1px 0 var(--glass-rim-bottom) !important;
+  backdrop-filter: blur(24px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(180%) !important;
+  animation: lg-modal-in 0.34s var(--ease-spring) both;
+}
+.modal-title {
+  letter-spacing: -0.02em;
+  font-weight: 700;
+}
+@keyframes lg-modal-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 9. Floating Liquid Glass Toast */
+.snackbar {
+  left: 50% !important;
+  right: auto !important;
+  transform: translate(-50%, 14px);
+  max-width: min(calc(100% - 32px), 420px);
+  width: max-content;
+  bottom: 90px;
+  border-radius: var(--r-pill) !important;
+  padding: 10px 18px !important;
+  background: color-mix(in srgb, var(--glass-menu-surface) 78%, transparent) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-menu-shadow), inset 0 1px 0 var(--glass-rim-top);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  transition: opacity 0.24s var(--ease-out-quart), transform 0.3s var(--ease-spring);
+}
+.snackbar.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* 10. Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 </style>
 </head>
 <body>
@@ -5452,6 +5963,235 @@ function chgStopPolling() {
     chgPollTimer = null;
   }
 }
+
+/* ==================== Liquid Glass SVG Refraction Engine ====================
+ * Field formulas transcribed from dashersw/liquid-glass-js (MIT, © 2025 Armagan Amcalar)
+ * via liquid-glass skill references/refraction.md. Chromium-only progressive enhancement.
+ */
+(function initLiquidGlassRefraction() {
+  const isChromium = (() => {
+    const brands = navigator.userAgentData && navigator.userAgentData.brands;
+    if (Array.isArray(brands)) {
+      return brands.some(b => /Chrom(e|ium)|Edge|Android WebView/i.test(b.brand));
+    }
+    return /Chrome\//.test(navigator.userAgent);
+  })();
+  if (!isChromium) return;
+
+  const PRESET = {
+    edgeIntensity: 0.015,
+    rimIntensity: 0.028,
+    baseIntensity: 0.05,
+    edgeDistance: 0.5,
+    rimDistance: 1.7,
+    baseDistance: 0.2,
+    cornerBoost: 0.06,
+    rippleEffect: 0.26,
+    blurRadius: 2,
+    warp: false,
+  };
+  const SUPERSAMPLE = 2;
+  const MAX_MAP_EDGE = 1400;
+  const BLUR_STD_PER_RADIUS = 0.35;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  let defsEl = null;
+  let seq = 0;
+  const filterCache = new Map();
+  const elKey = new WeakMap();
+
+  function ensureDefs() {
+    if (defsEl && defsEl.isConnected) return defsEl;
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.style.cssText = 'position:fixed;width:0;height:0;pointer-events:none;overflow:hidden;';
+    defsEl = document.createElementNS(SVG_NS, 'defs');
+    svg.appendChild(defsEl);
+    document.body.appendChild(svg);
+    filterCache.clear();
+    return defsEl;
+  }
+
+  function resolveRadius(el, w, h) {
+    const raw = getComputedStyle(el).borderTopLeftRadius || '0px';
+    const minDim = Math.min(w, h);
+    let r = parseFloat(raw) || 0;
+    if (raw.includes('%')) r = (r / 100) * minDim;
+    return Math.min(Math.max(r, 0), minDim / 2);
+  }
+
+  function bakeFilter(w, h, r, pageW, pageH) {
+    const key = `${w}x${h}r${r}p${pageW}x${pageH}`;
+    const existing = filterCache.get(key);
+    if (existing && existing.node.isConnected) {
+      existing.refs++;
+      return existing;
+    }
+
+    const factor = Math.max(0.25, Math.min(SUPERSAMPLE, MAX_MAP_EDGE / Math.max(w, h, 1)));
+    const cw = Math.max(2, Math.round(w * factor));
+    const ch = Math.max(2, Math.round(h * factor));
+    const dxBuf = new Float32Array(cw * ch);
+    const dyBuf = new Float32Array(cw * ch);
+    const halfW = w / 2, halfH = h / 2, minDim = Math.min(w, h);
+    let maxAbs = 0;
+
+    for (let y = 0; y < ch; y++) {
+      const cy = (y + 0.5) / ch;
+      const py = cy * h;
+      const ty = Math.abs(py - halfH) - (halfH - r);
+      const ny0 = cy - 0.5;
+      for (let x = 0; x < cw; x++) {
+        const cx = (x + 0.5) / cw;
+        const px = cx * w;
+        const tx = Math.abs(px - halfW) - (halfW - r);
+        const sdf = Math.hypot(Math.max(tx, 0), Math.max(ty, 0)) + Math.min(Math.max(tx, ty), 0) - r;
+        const distPx = Math.max(-sdf, 0);
+
+        const edgeFall = Math.exp(-distPx * PRESET.edgeDistance);
+        const rimFall = Math.exp(-distPx * PRESET.rimDistance);
+        const total = edgeFall * PRESET.edgeIntensity + rimFall * PRESET.rimIntensity;
+
+        const nx0 = cx - 0.5;
+        const len = Math.hypot(nx0, ny0) || 1;
+        const nx = nx0 / len, ny = ny0 / len;
+        const cornerDist = Math.max(Math.min(cx, 1 - cx), Math.min(cy, 1 - cy)) * minDim;
+        const corner = Math.exp(-cornerDist * 0.3) * PRESET.cornerBoost;
+        const ripple = Math.sin((distPx / (minDim || 1)) * 25) * PRESET.rippleEffect * rimFall;
+
+        const fx = (nx * (total + corner) - ny * ripple) * pageW;
+        const fy = (ny * (total + corner) + nx * ripple) * pageH;
+        const idx = y * cw + x;
+        dxBuf[idx] = fx;
+        dyBuf[idx] = fy;
+        const a = Math.max(Math.abs(fx), Math.abs(fy));
+        if (a > maxAbs) maxAbs = a;
+      }
+    }
+
+    const scale = Math.max(maxAbs * 2, 1e-4);
+    const bias = scale * (128 / 255 - 0.5);
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(cw, ch);
+    const data = img.data;
+    for (let i = 0; i < cw * ch; i++) {
+      const p = i * 4;
+      data[p] = Math.max(0, Math.min(255, Math.round(255 * (0.5 + (dxBuf[i] - bias) / scale))));
+      data[p + 1] = Math.max(0, Math.min(255, Math.round(255 * (0.5 + (dyBuf[i] - bias) / scale))));
+      data[p + 2] = 128;
+      data[p + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const id = 'lg-refract-' + (++seq);
+    const blurStd = PRESET.blurRadius * BLUR_STD_PER_RADIUS;
+    const margin = Math.ceil(scale / 2 + 3 * blurStd);
+    const filter = document.createElementNS(SVG_NS, 'filter');
+    filter.setAttribute('id', id);
+    filter.setAttribute('filterUnits', 'userSpaceOnUse');
+    filter.setAttribute('color-interpolation-filters', 'sRGB');
+    filter.setAttribute('x', String(-margin));
+    filter.setAttribute('y', String(-margin));
+    filter.setAttribute('width', String(w + margin * 2));
+    filter.setAttribute('height', String(h + margin * 2));
+
+    const feImg = document.createElementNS(SVG_NS, 'feImage');
+    feImg.setAttribute('href', canvas.toDataURL('image/png'));
+    feImg.setAttribute('x', '0');
+    feImg.setAttribute('y', '0');
+    feImg.setAttribute('width', String(w));
+    feImg.setAttribute('height', String(h));
+    feImg.setAttribute('preserveAspectRatio', 'none');
+    feImg.setAttribute('result', 'map');
+
+    const feDisp = document.createElementNS(SVG_NS, 'feDisplacementMap');
+    feDisp.setAttribute('in', 'SourceGraphic');
+    feDisp.setAttribute('in2', 'map');
+    feDisp.setAttribute('scale', scale.toFixed(4));
+    feDisp.setAttribute('xChannelSelector', 'R');
+    feDisp.setAttribute('yChannelSelector', 'G');
+    feDisp.setAttribute('result', 'refracted');
+
+    const feBlur = document.createElementNS(SVG_NS, 'feGaussianBlur');
+    feBlur.setAttribute('in', 'refracted');
+    feBlur.setAttribute('stdDeviation', blurStd.toFixed(3));
+
+    filter.appendChild(feImg);
+    filter.appendChild(feDisp);
+    filter.appendChild(feBlur);
+    ensureDefs().appendChild(filter);
+
+    const entry = { id, key, node: filter, refs: 1 };
+    filterCache.set(key, entry);
+    return entry;
+  }
+
+  function releaseKey(key) {
+    const entry = filterCache.get(key);
+    if (!entry) return;
+    entry.refs--;
+    if (entry.refs <= 0) {
+      entry.node.remove();
+      filterCache.delete(key);
+    }
+  }
+
+  const targets = [];
+  let rafId = 0;
+
+  function applyOne(el) {
+    const rect = el.getBoundingClientRect();
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    if (w < 8 || h < 8) return;
+    const r = Math.round(resolveRadius(el, w, h));
+    const pageW = Math.round(window.innerWidth || 360);
+    const pageH = Math.round(window.innerHeight || 800);
+    const prevKey = elKey.get(el);
+    const nextKey = `${w}x${h}r${r}p${pageW}x${pageH}`;
+    if (prevKey === nextKey) {
+      const cached = filterCache.get(prevKey);
+      if (cached && cached.node.isConnected) return;
+    }
+    const entry = bakeFilter(w, h, r, pageW, pageH);
+    if (prevKey && prevKey !== entry.key) releaseKey(prevKey);
+    elKey.set(el, entry.key);
+    el.style.backdropFilter = `url(#${entry.id}) saturate(165%)`;
+    el.style.webkitBackdropFilter = `url(#${entry.id}) saturate(165%)`;
+  }
+
+  function scheduleAll() {
+    if (rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      targets.forEach(applyOne);
+    });
+  }
+
+  function boot() {
+    const sel = '.top-app-bar, .md-navbar, .md-efab';
+    const ro = new ResizeObserver(scheduleAll);
+    document.querySelectorAll(sel).forEach(el => {
+      targets.push(el);
+      ro.observe(el);
+    });
+    let winTimer = 0;
+    window.addEventListener('resize', () => {
+      clearTimeout(winTimer);
+      winTimer = setTimeout(scheduleAll, 180);
+    }, { passive: true });
+    scheduleAll();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot, { once: true });
+  } else {
+    boot();
+  }
+})();
 </script>
 </body>
 </html>
