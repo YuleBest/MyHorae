@@ -99,7 +99,27 @@ jobs:
             GKI_BR="${GKI_BR#aosp_kernel-common-}"
             echo "OnePlusOSS repo is partial/overlay (missing Kconfig or fixdep.c), layering onto AOSP $GKI_BR"
             git clone --depth=1 -b "$GKI_BR" https://android.googlesource.com/kernel/common kernel_tree/gki_base
-            tar -C "$KSRC" --exclude='.git' -cf - . | tar -C kernel_tree/gki_base -xf -
+            python3 - "$KSRC" kernel_tree/gki_base <<'PYOVL'
+          import os, shutil, sys
+          src, dst = sys.argv[1], sys.argv[2]
+          copied = 0
+          for root, dirs, files in os.walk(src):
+              dirs[:] = [d for d in dirs if d != '.git']
+              rel = os.path.relpath(root, src)
+              tdir = dst if rel == '.' else os.path.join(dst, rel)
+              if os.path.islink(tdir) or (os.path.exists(tdir) and not os.path.isdir(tdir)):
+                  continue
+              os.makedirs(tdir, exist_ok=True)
+              for fn in files:
+                  sp = os.path.join(root, fn)
+                  dp = os.path.join(tdir, fn)
+                  if os.path.islink(sp) and os.path.isdir(dp) and not os.path.islink(dp):
+                      continue
+                  if os.path.isfile(sp) and not os.path.islink(sp):
+                      shutil.copy2(sp, dp)
+                      copied += 1
+          print(f'Overlaid {copied} files from OnePlusOSS onto AOSP base')
+          PYOVL
             KSRC="${{ github.workspace }}/kernel_tree/gki_base"
           fi
           # 2) 清理 OnePlusOSS Kconfig 中指向未开源 out-of-tree 目录（如 kernel/oplus_cpu/*/Kconfig）的断链 source
