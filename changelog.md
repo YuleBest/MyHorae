@@ -11,4 +11,5 @@
 - **内核安全加固与工程模块化重构**：
   - `svooc_tune` 改用内核标准 `DEFINE_RAW_SPINLOCK`（`irqsave/irqrestore`），补齐 `rd_u32_checked` / `rd_u64_checked` 内存读取校验、运行时温度交叉校验与 `fail-closed` 签名门禁
   - `svooc_tune.conf` 改用纯数据白名单解析（杜绝 shell `source` 注入）；安装/卸载引入 `ownership.list` 资源所有权记录，防止误删原有文件；`status` 限定有界 `dmesg` 扫描
-  - WebUI 拆分为 `index.html` + `assets/styles.css` + `assets/app.js`，`chg_ctl.sh` 抽离 `features/svooc.sh` 与 `features/mtk_other.sh`，并新增 CI 静态语法/产物校验门禁与 `AGENTS.md` 开发规范
+  - WebUI 拆分为 `index.html` + `assets/styles.css` + `assets/app.js` 并新增系统设置「一键诊断并导出 `.log`」按钮（`diag_collect.sh` 只读自检与全量日志打包）；`chg_ctl.sh` 瘦身为 68 行纯分发器，功能按职责拆分为 `features/{charge_curve,svooc,mtk_other,status}.sh`
+  - 新增 `tests/run_tests.sh` 离线自动化回归测试套件（接入 CI 静态语法/防注入/资源所有权/产物完整性门禁）与 `AGENTS.md` 开发规范
