@@ -272,17 +272,18 @@ jobs:
         run: |
           set -euo pipefail
           echo "=== 1. Shell syntax check (sh -n) ==="
-          for s in stage_mod/customize.sh stage_mod/service.sh stage_mod/uninstall.sh stage_mod/webroot/*.sh; do
+          for s in stage_mod/customize.sh stage_mod/service.sh stage_mod/uninstall.sh stage_mod/webroot/*.sh stage_mod/webroot/features/*.sh; do
+            [ -f "$s" ] || continue
             echo "Checking $s"
             sh -n "$s"
           done
           echo "=== 2. Forbid shell sourcing of svooc_tune.conf ==="
-          if grep -nE '^[[:space:]]*(\.|source)[[:space:]].*SVOOC_CONF' stage_mod/webroot/chg_ctl.sh; then
-            echo "ERROR: chg_ctl.sh must not source SVOOC_CONF!" >&2
+          if grep -nE '^[[:space:]]*(\.|source)[[:space:]].*SVOOC_CONF' stage_mod/webroot/chg_ctl.sh stage_mod/webroot/features/*.sh; then
+            echo "ERROR: scripts must not source SVOOC_CONF!" >&2
             exit 1
           fi
-          echo "=== 3. Verify required binaries & no leaked C source ==="
-          for req in stage_mod/tools/horae_crypt stage_mod/tools/chg_inject stage_mod/tools/libchg_hook.so stage_mod/webroot/index.html; do
+          echo "=== 3. Verify required binaries, split assets & no leaked C source ==="
+          for req in stage_mod/tools/horae_crypt stage_mod/tools/chg_inject stage_mod/tools/libchg_hook.so stage_mod/webroot/index.html stage_mod/webroot/assets/styles.css stage_mod/webroot/assets/app.js stage_mod/webroot/features/svooc.sh stage_mod/webroot/features/mtk_other.sh; do
             [ -s "$req" ] || { echo "ERROR: missing $req" >&2; exit 1; }
           done
           if find stage_mod -name '*.c' | grep -q .; then

@@ -40,6 +40,10 @@ if [ -f "$MODPATH/webroot/chg_ctl.sh" ]; then
     chmod 755 "$MODPATH/webroot/chg_ctl.sh"
 fi
 
+if [ -d "$MODPATH/webroot/features" ]; then
+    chmod 755 "$MODPATH/webroot/features/"*.sh 2>/dev/null
+fi
+
 if [ -f "$MODPATH/service.sh" ]; then
     chmod 755 "$MODPATH/service.sh"
 fi

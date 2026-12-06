@@ -1,0 +1,147 @@
+#!/system/bin/sh
+# Feature module: svooc_tune kernel module loader, safe config parser, and apply/reload handlers
+# Sourced by chg_ctl.sh (expects MODDIR, SVOOC_KO, SVOOC_CONF, SVOOC_PARAM, _KVER, _PSZ).
+
+svooc_insmod_auto() {
+    [ -f "$SVOOC_KO" ] && insmod "$SVOOC_KO" 2>/dev/null && return 0
+    if [ -n "$_KVER" ] && [ -d "$MODDIR/tools/ko" ]; then
+        if [ "$_PSZ" = "16384" ]; then
+            for _cand in "$MODDIR/tools/ko/${_KVER}-16k"-*/svooc_tune.ko; do
+                [ -f "$_cand" ] || continue
+                [ "$_cand" = "$SVOOC_KO" ] && continue
+                insmod "$_cand" 2>/dev/null && return 0
+            done
+        else
+            for _cand in "$MODDIR/tools/ko/${_KVER}"-*/svooc_tune.ko; do
+                [ -f "$_cand" ] || continue
+                case "$_cand" in
+                    */"${_KVER}-16k"/svooc_tune.ko|*/"${_KVER}-16k"-*/svooc_tune.ko) continue ;;
+                esac
+                [ "$_cand" = "$SVOOC_KO" ] && continue
+                insmod "$_cand" 2>/dev/null && return 0
+            done
+        fi
+    fi
+    return 1
+}
+
+# 安全纯数据解析 svooc_tune.conf（绝不 source / eval，仅白名单键与格式校验）
+load_svooc_conf() {
+    [ -f "$SVOOC_CONF" ] || return 0
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        _line=$(printf '%s' "$_line" | tr -d '\r')
+        case "$_line" in
+            ""|\#*) continue ;;
+            *=*) ;;
+            *) continue ;;
+        esac
+        _k="${_line%%=*}"
+        _v="${_line#*=}"
+        case "$_v" in
+            \"*\") _v="${_v#\"}"; _v="${_v%\"}" ;;
+            \'*\') _v="${_v#\'}"; _v="${_v%\'}" ;;
+        esac
+        case "$_k" in
+            ENABLE)        case "$_v" in 0|1) ENABLE="$_v" ;; esac ;;
+            BYPASS_LED)    case "$_v" in 0|1) BYPASS_LED="$_v" ;; esac ;;
+            BYPASS_SMART)  case "$_v" in 0|1) BYPASS_SMART="$_v" ;; esac ;;
+            CFG_STEPS)     case "$_v" in ""|*[!0-9:,]*) ;; *) CFG_STEPS="$_v" ;; esac ;;
+            PROBE_HOLD_S)  case "$_v" in ""|*[!0-9]*) ;; *) PROBE_HOLD_S="$_v" ;; esac ;;
+            HYST_TEMP)     case "$_v" in ""|*[!0-9]*) ;; *) HYST_TEMP="$_v" ;; esac ;;
+            MAX_SLOPE)     case "$_v" in ""|*[!0-9]*) ;; *) MAX_SLOPE="$_v" ;; esac ;;
+            MAX_SAFE_TEMP) case "$_v" in ""|*[!0-9]*) ;; *) MAX_SAFE_TEMP="$_v" ;; esac ;;
+            BATT_MAX_TEMP) case "$_v" in ""|*[!0-9]*) ;; *) BATT_MAX_TEMP="$_v" ;; esac ;;
+            STOP_SOC)      case "$_v" in ""|*[!0-9]*) ;; *) STOP_SOC="$_v" ;; esac ;;
+            AP_MAX_TEMP)   case "$_v" in ""|*[!0-9]*) ;; *) AP_MAX_TEMP="$_v" ;; esac ;;
+        esac
+    done < "$SVOOC_CONF"
+}
+
+cmd_svooc_tune_reload() {
+    mkdir -p /data/adb/horae_policy 2>/dev/null
+    ENABLE=0
+    CFG_STEPS="405:22,415:18,425:15,435:12"
+    PROBE_HOLD_S=12
+    HYST_TEMP=4
+    MAX_SLOPE=15
+    MAX_SAFE_TEMP=445
+    BATT_MAX_TEMP=480
+    STOP_SOC=80
+    AP_MAX_TEMP=620
+    BYPASS_LED=0
+    BYPASS_SMART=1
+    if [ -f "$SVOOC_CONF" ]; then
+        load_svooc_conf
+    else
+        cat > "$SVOOC_CONF" <<'EOF'
+ENABLE=0
+CFG_STEPS="405:22,415:18,425:15,435:12"
+PROBE_HOLD_S=12
+HYST_TEMP=4
+MAX_SLOPE=15
+MAX_SAFE_TEMP=445
+BATT_MAX_TEMP=480
+STOP_SOC=80
+AP_MAX_TEMP=620
+BYPASS_LED=0
+BYPASS_SMART=1
+EOF
+    fi
+    if [ ! -d "$SVOOC_PARAM" ]; then
+        svooc_insmod_auto || { echo "ERR: insmod svooc_tune.ko failed (kernel mismatch)"; exit 1; }
+    fi
+    printf '%s\n' "$CFG_STEPS" > "$SVOOC_PARAM/cfg_steps" || { echo "ERR: invalid cfg_steps"; exit 1; }
+    printf '%s\n' "$PROBE_HOLD_S" > "$SVOOC_PARAM/probe_hold_s" || exit 1
+    printf '%s\n' "$HYST_TEMP" > "$SVOOC_PARAM/hyst_temp" || exit 1
+    printf '%s\n' "$MAX_SLOPE" > "$SVOOC_PARAM/max_slope" || exit 1
+    printf '%s\n' "$MAX_SAFE_TEMP" > "$SVOOC_PARAM/max_safe_temp" || exit 1
+    printf '%s\n' "$BATT_MAX_TEMP" > "$SVOOC_PARAM/batt_max_temp" || exit 1
+    printf '%s\n' "$STOP_SOC" > "$SVOOC_PARAM/stop_soc" || exit 1
+    [ -w "$SVOOC_PARAM/ap_max_temp" ] && printf '%s\n' "${AP_MAX_TEMP:-620}" > "$SVOOC_PARAM/ap_max_temp" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/bypass_led_on" ] && printf '%s\n' "${BYPASS_LED:-0}" > "$SVOOC_PARAM/bypass_led_on" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/bypass_smart_chg" ] && printf '%s\n' "${BYPASS_SMART:-1}" > "$SVOOC_PARAM/bypass_smart_chg" 2>/dev/null || true
+    printf '1\n' > "$SVOOC_PARAM/reload" || { echo "ERR: kernel reload rejected"; exit 1; }
+    printf '%s\n' "$ENABLE" > "$SVOOC_PARAM/enable" || exit 1
+    echo "OK: svooc_tune reloaded (enable=$ENABLE stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-620} led=${BYPASS_LED:-0} smart=${BYPASS_SMART:-1})"
+}
+
+cmd_svooc_tune_apply() {
+    _EN="${2:-1}"
+    _STEPS="${3:-405:22,415:18,425:15,435:12}"
+    _HOLD="${4:-12}"
+    _HYST="${5:-4}"
+    _SLOPE="${6:-15}"
+    _SAFE="${7:-445}"
+    _BTEMP="${8:-480}"
+    _SOC="${9:-80}"
+    _AP="${10:-620}"
+    _LED="${11:-0}"
+    _SMART="${12:-1}"
+    echo "$_EN" | grep -qE '^[01]$' || { echo "ERR: invalid enable"; exit 1; }
+    echo "$_LED" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_led"; exit 1; }
+    echo "$_SMART" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_smart"; exit 1; }
+    echo "$_STEPS" | grep -qE '^[0-9:,]+$' || { echo "ERR: invalid steps format"; exit 1; }
+    for _n in "$_HOLD" "$_HYST" "$_SLOPE" "$_SAFE" "$_BTEMP" "$_SOC" "$_AP"; do
+        echo "$_n" | grep -qE '^[0-9]+$' || { echo "ERR: non-numeric param"; exit 1; }
+    done
+    mkdir -p /data/adb/horae_policy 2>/dev/null
+    cat > "$SVOOC_CONF.tmp" <<EOF
+ENABLE=$_EN
+CFG_STEPS="$_STEPS"
+PROBE_HOLD_S=$_HOLD
+HYST_TEMP=$_HYST
+MAX_SLOPE=$_SLOPE
+MAX_SAFE_TEMP=$_SAFE
+BATT_MAX_TEMP=$_BTEMP
+STOP_SOC=$_SOC
+AP_MAX_TEMP=$_AP
+BYPASS_LED=$_LED
+BYPASS_SMART=$_SMART
+EOF
+    mv -f "$SVOOC_CONF.tmp" "$SVOOC_CONF"
+    if [ -d "$SVOOC_PARAM" ] || [ -f "$SVOOC_KO" ]; then
+        cmd_svooc_tune_reload
+    else
+        echo "OK: saved $SVOOC_CONF (svooc_tune.ko not present yet)"
+    fi
+}
