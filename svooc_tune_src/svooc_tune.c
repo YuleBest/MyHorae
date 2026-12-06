@@ -62,6 +62,27 @@ static unsigned long rd_u64(unsigned long a)
 	return v;
 }
 
+static int rd_str(char *dst, const void *src, size_t n)
+{
+	size_t i;
+
+	if (!dst || !n || !src || !kaddr_valid((unsigned long)src))
+		return -EFAULT;
+	for (i = 0; i < n - 1; i++) {
+		char c = 0;
+
+		if (copy_from_kernel_nofault(&c, (const char *)src + i, 1) != 0) {
+			dst[0] = '\0';
+			return -EFAULT;
+		}
+		dst[i] = c;
+		if (c == '\0')
+			return 0;
+	}
+	dst[n - 1] = '\0';
+	return 0;
+}
+
 static int int_str(char *buf, int v)
 {
 	char rev[12];
@@ -435,13 +456,19 @@ MODULE_PARM_DESC(bypass_smart_chg, "ignore BCC_VOTER / SLOW_CHG_VOTER smart/nigh
 /* 探进式状态机运行时状态 */
 static int sm_cur_idx = -1;
 static int sm_last_temp;
+static u64 sm_last_temp_ts_ns;
 static bool sm_soc_latched;
 static u64 sm_hold_start_ns;
 static u64 sm_slope_ts_ns;
 static int sm_slope_temp;
+static int sm_last_slope;
+static bool sm_slope_ready;
 static int sm_last_out;
-static atomic_t g_cached_soc = ATOMIC_INIT(0);
-static atomic_t g_cached_btemp = ATOMIC_INIT(250);
+static int g_puc_seen_max_ma;
+static atomic_t g_cached_soc = ATOMIC_INIT(100);
+static atomic_t g_cached_btemp = ATOMIC_INIT(480);
+static atomic_t g_cached_charging = ATOMIC_INIT(0);
+static atomic_t g_psy_valid = ATOMIC_INIT(0);
 static atomic_t stat_calls = ATOMIC_INIT(0);
 static atomic_t stat_overrides = ATOMIC_INIT(0);
 
@@ -451,18 +478,40 @@ static void psy_poll_fn(struct work_struct *work)
 {
 	struct power_supply *psy;
 	union power_supply_propval val;
+	bool got_soc = false, got_temp = false, charging = false;
 
 	if (!READ_ONCE(enable))
 		return;
 
 	psy = power_supply_get_by_name("battery");
 	if (psy) {
-		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val) == 0)
+		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val) == 0) {
 			atomic_set(&g_cached_soc, val.intval);
-		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val) == 0)
+			got_soc = true;
+		}
+		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val) == 0) {
 			atomic_set(&g_cached_btemp, val.intval);
+			got_temp = true;
+		}
+		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_STATUS, &val) == 0 &&
+		    val.intval == POWER_SUPPLY_STATUS_CHARGING) {
+			charging = true;
+		}
 		power_supply_put(psy);
 	}
+
+	if (!charging) {
+		psy = power_supply_get_by_name("usb");
+		if (psy) {
+			if (power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val) == 0 &&
+			    val.intval > 0)
+				charging = true;
+			power_supply_put(psy);
+		}
+	}
+
+	atomic_set(&g_cached_charging, charging ? 1 : 0);
+	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
 
 	if (READ_ONCE(enable))
 		schedule_delayed_work(&psy_poll_dw, msecs_to_jiffies(3000));
@@ -480,6 +529,8 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		psy_poll_fn(NULL);
 	} else {
 		cancel_delayed_work_sync(&psy_poll_dw);
+		atomic_set(&g_psy_valid, 0);
+		atomic_set(&g_cached_charging, 0);
 	}
 	return 0;
 }
@@ -575,6 +626,9 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	sm_soc_latched = false;
 	sm_hold_start_ns = 0;
 	sm_slope_ts_ns = 0;
+	sm_last_slope = 0;
+	sm_slope_ready = false;
+	sm_last_temp_ts_ns = 0;
 	tune_unlock(flags);
 
 	pr_info("svooc_tune: hot-reloaded (%d steps, hold=%ds, safe_max=%d, batt_max=%d, stop_soc=%d)\n",
@@ -658,7 +712,7 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 	unsigned long flags;
 	s32 shell_temp = 0;
 	u64 now_ns;
-	int out_lvl = -1, i, slope = 0, soc, btemp;
+	int out_lvl = -1, i, soc, btemp;
 
 	if (ret < 0 || !kaddr_valid(ctx->cgcl) || (ctx->cgcl & 7) ||
 	    !kaddr_valid(ctx->out_ptr) || (ctx->out_ptr & 3))
@@ -672,7 +726,7 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 	if (!sd->bounds.ready)
 		detect_bounds_locked(ctx->cgcl, sd, 15000);
 
-	if (!READ_ONCE(enable) || !sd->bounds.ready) {
+	if (!READ_ONCE(enable) || !sd->bounds.ready || !atomic_read(&g_psy_valid)) {
 		tune_unlock(flags);
 		return 0;
 	}
@@ -680,7 +734,7 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 	/* 高电量自动退出接管（带 3% 滞回防边界抖动） */
 	if (g_active_cfg.stop_soc < 100) {
 		if (soc >= g_active_cfg.stop_soc) {
-			sm_soc_latched = true;
+			WRITE_ONCE(sm_soc_latched, true);
 			sm_cur_idx = -1;
 			tune_unlock(flags);
 			return 0;
@@ -689,13 +743,15 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 			tune_unlock(flags);
 			return 0;
 		}
-		sm_soc_latched = false;
+		WRITE_ONCE(sm_soc_latched, false);
 	}
 
+	now_ns = ktime_get_boottime_ns();
 	shell_temp = (s32)rd_u32(ctx->cgcl + (unsigned long)sd->last_temp_off);
 	sm_last_temp = shell_temp;
+	sm_last_temp_ts_ns = now_ns;
 
-	if (shell_temp < 0 || shell_temp > 750 ||
+	if (shell_temp < -400 || shell_temp > 750 ||
 	    shell_temp >= g_active_cfg.max_safe_temp ||
 	    shell_temp >= sd->bounds.safe_temp_max ||
 	    btemp >= g_active_cfg.batt_max_temp) {
@@ -704,16 +760,16 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 		return 0;
 	}
 
-	now_ns = ktime_get_boottime_ns();
-
 	if (sm_slope_ts_ns == 0) {
 		sm_slope_ts_ns = now_ns;
 		sm_slope_temp = shell_temp;
+		sm_slope_ready = false;
 	} else {
 		u64 dt_s = (now_ns - sm_slope_ts_ns) / 1000000000ULL;
 
 		if (dt_s >= 15) {
-			slope = (int)((shell_temp - sm_slope_temp) * 60 / (s64)dt_s);
+			sm_last_slope = (int)((shell_temp - sm_slope_temp) * 60 / (s64)dt_s);
+			sm_slope_ready = true;
 			if (dt_s >= 30) {
 				sm_slope_ts_ns = now_ns;
 				sm_slope_temp = shell_temp;
@@ -743,7 +799,8 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 
 			if (shell_temp <= up_thr &&
 			    held_s >= (u64)g_active_cfg.probe_hold_s &&
-			    slope <= g_active_cfg.max_slope) {
+			    sm_slope_ready &&
+			    sm_last_slope <= g_active_cfg.max_slope) {
 				sm_cur_idx--;
 				sm_hold_start_ns = now_ns;
 			}
@@ -752,13 +809,21 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 
 	out_lvl = g_active_cfg.steps[sm_cur_idx].level;
 	if (sd->bounds.max_level > 100) {
-		int sv_min = g_active_cfg.steps[g_active_cfg.n_steps - 1].level;
+		int sv_min = g_active_cfg.steps[0].level;
 		int sv_max = g_active_cfg.steps[0].level;
 
+		for (i = 1; i < g_active_cfg.n_steps; i++) {
+			if (g_active_cfg.steps[i].level < sv_min)
+				sv_min = g_active_cfg.steps[i].level;
+			if (g_active_cfg.steps[i].level > sv_max)
+				sv_max = g_active_cfg.steps[i].level;
+		}
 		if (sv_max > sv_min)
 			out_lvl = sd->bounds.min_level +
 				  (out_lvl - sv_min) * (sd->bounds.max_level - sd->bounds.min_level) /
 				  (sv_max - sv_min);
+		else
+			out_lvl = sd->bounds.max_level;
 	}
 	out_lvl = clamp(out_lvl, sd->bounds.min_level, sd->bounds.max_level);
 	sm_last_out = out_lvl;
@@ -782,11 +847,12 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	int ret = (int)regs->regs[0];
 	unsigned long flags;
 	s32 cur_ma = 0, target_ma = 0;
-	int temp, soc, btemp, i, lvl, sv_min, sv_max;
+	int temp, soc, btemp, i, lvl, sv_min, sv_max, min_ma, max_ma;
+	u64 now_ns;
 
 	if (ret < 0 || !kaddr_valid(ctx->out_ptr) || (ctx->out_ptr & 3))
 		return 0;
-	if (!READ_ONCE(enable))
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid))
 		return 0;
 
 	soc = atomic_read(&g_cached_soc);
@@ -795,14 +861,35 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	if (cur_ma <= 0)
 		return 0;
 
+	now_ns = ktime_get_boottime_ns();
+
 	tune_lock(&flags);
-	if (g_active_cfg.stop_soc < 100 && soc >= g_active_cfg.stop_soc) {
-		tune_unlock(flags);
-		return 0;
+	if (cur_ma <= 12000 && cur_ma > g_puc_seen_max_ma)
+		g_puc_seen_max_ma = cur_ma;
+
+	if (g_active_cfg.stop_soc < 100) {
+		if (soc >= g_active_cfg.stop_soc) {
+			WRITE_ONCE(sm_soc_latched, true);
+			tune_unlock(flags);
+			return 0;
+		}
+		if (sm_soc_latched && soc > g_active_cfg.stop_soc - 3) {
+			tune_unlock(flags);
+			return 0;
+		}
+		WRITE_ONCE(sm_soc_latched, false);
 	}
-	temp = sm_last_temp > 0 ? sm_last_temp : btemp;
-	if (temp < 0 || temp > 750 ||
+
+	if (sm_last_temp_ts_ns != 0 &&
+	    now_ns >= sm_last_temp_ts_ns &&
+	    (now_ns - sm_last_temp_ts_ns) < 15ULL * 1000000000ULL)
+		temp = sm_last_temp;
+	else
+		temp = btemp;
+
+	if (temp < -400 || temp > 750 ||
 	    temp >= g_active_cfg.max_safe_temp ||
+	    (g_cgcl.bounds.ready && temp >= g_cgcl.bounds.safe_temp_max) ||
 	    btemp >= g_active_cfg.batt_max_temp) {
 		tune_unlock(flags);
 		return 0;
@@ -814,12 +901,27 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 			break;
 		}
 	}
-	sv_min = g_active_cfg.steps[g_active_cfg.n_steps - 1].level;
+	sv_min = g_active_cfg.steps[0].level;
 	sv_max = g_active_cfg.steps[0].level;
+	for (i = 1; i < g_active_cfg.n_steps; i++) {
+		if (g_active_cfg.steps[i].level < sv_min)
+			sv_min = g_active_cfg.steps[i].level;
+		if (g_active_cfg.steps[i].level > sv_max)
+			sv_max = g_active_cfg.steps[i].level;
+	}
+	/* 以实测原厂峰值电流为上界（未观察到高电流前保守限制在 5000mA），避免硬编码 11A 越界 */
+	max_ma = g_puc_seen_max_ma > 3000 ? g_puc_seen_max_ma : 5000;
+	if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level > 100 &&
+	    max_ma > g_cgcl.bounds.max_level)
+		max_ma = g_cgcl.bounds.max_level;
+	min_ma = min(cur_ma, max_ma);
+	if (min_ma > 3000)
+		min_ma = 3000;
 	if (sv_max > sv_min)
-		target_ma = 3000 + (lvl - sv_min) * (11000 - 3000) / (sv_max - sv_min);
+		target_ma = min_ma + (lvl - sv_min) * (max_ma - min_ma) / (sv_max - sv_min);
 	else
-		target_ma = 6000;
+		target_ma = max_ma;
+	target_ma = clamp(target_ma, min_ma, max_ma);
 	tune_unlock(flags);
 
 	if (target_ma > cur_ma) {
@@ -863,12 +965,22 @@ static int tz_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct tz_ctx *ctx = (struct tz_ctx *)ri->data;
-	int ceil, t;
+	int ceil, t, soc, btemp, stop_s, batt_max;
 
 	if (regs_return_value(regs) != 0)
 		return 0;
-	if (!READ_ONCE(enable))
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
 		return 0;
+
+	soc = atomic_read(&g_cached_soc);
+	btemp = atomic_read(&g_cached_btemp);
+	stop_s = READ_ONCE(g_active_cfg.stop_soc);
+	batt_max = READ_ONCE(g_active_cfg.batt_max_temp);
+	if (stop_s < 100 && (soc >= stop_s || (READ_ONCE(sm_soc_latched) && soc > stop_s - 3)))
+		return 0;
+	if (btemp >= batt_max)
+		return 0;
+
 	ceil = READ_ONCE(ap_max_temp);
 	if (ceil <= 0)
 		return 0;
@@ -876,7 +988,7 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		ceil = 450;
 	if (ceil > 750)
 		ceil = 750;
-	if (!ctx->tz || !ctx->temp)
+	if (!ctx->tz || !ctx->temp || !kaddr_valid((unsigned long)ctx->temp))
 		return 0;
 	{
 		const char *tz_type;
@@ -911,8 +1023,8 @@ static struct kretprobe tz_krp = {
  * 1. 自动探测 struct votable->name 偏移（跨 5.15/6.1/6.6/6.12 通用），
  *    绝不触碰 CHG_DISABLE / WIRED_CHARGING_DISABLE / WIRED_CHARGE_SUSPEND / *_DISABLE，
  *    保证游戏助手旁路供电 (MMI_CHG_VOTER / USER_VOTER) 与电池充电上限截止 (CHG_LIMIT_CHG_VOTER) 100% 正常。
- * 2. 仅在电流类投票器 (VOOC_CURR / PPS_CURR / UFCS_CURR / WIRED_FCC / WIRED_ICL) 与 COOL_DOWN 上，
- *    于未达 stop_soc / batt_max_temp 红线时拦截外部软件降流票，保留硬件异常与停充白名单。
+ * 2. 仅在电流类投票器 (VOOC_CURR / PPS_CURR / UFCS_CURR / WIRED_FCC / WIRED_ICL) 与 VOOC_NOT_ALLOW 上，
+ *    于未达 stop_soc / batt_max_temp 红线时拦截外部软件降流/禁握票，保留硬件异常与停充白名单。
  */
 static atomic_t g_votable_name_off = ATOMIC_INIT(-1);
 
@@ -944,8 +1056,7 @@ static bool get_votable_name(unsigned long votable_ptr, char *out, size_t out_sz
 		if (rd_mem(&ptr, (const void *)(votable_ptr + (unsigned long)off), sizeof(ptr)) != 0 ||
 		    !kaddr_valid(ptr))
 			return false;
-		memset(out, 0, out_sz);
-		if (rd_mem(out, (const void *)ptr, out_sz - 1) != 0)
+		if (rd_str(out, (const void *)ptr, out_sz) != 0)
 			return false;
 		return out[0] != '\0';
 	}
@@ -954,8 +1065,7 @@ static bool get_votable_name(unsigned long votable_ptr, char *out, size_t out_sz
 		if (rd_mem(&ptr, (const void *)(votable_ptr + (unsigned long)off), sizeof(ptr)) != 0 ||
 		    !kaddr_valid(ptr))
 			continue;
-		memset(out, 0, out_sz);
-		if (rd_mem(out, (const void *)ptr, out_sz - 1) != 0)
+		if (rd_str(out, (const void *)ptr, out_sz) != 0)
 			continue;
 		if (is_known_votable_name(out)) {
 			atomic_cmpxchg(&g_votable_name_off, -1, off);
@@ -982,17 +1092,19 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	bool smart_chg = READ_ONCE(bypass_smart_chg);
 	char vname[28];
 	char cname[28];
-	int soc, btemp;
+	int soc, btemp, stop_s, batt_max;
 	bool is_vooc_allow;
 
-	if (!READ_ONCE(enable) || !kaddr_valid(client_ptr))
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !kaddr_valid(client_ptr))
 		return 0;
 
 	soc = atomic_read(&g_cached_soc);
 	btemp = atomic_read(&g_cached_btemp);
-	if (g_active_cfg.stop_soc < 100 && soc >= g_active_cfg.stop_soc)
+	stop_s = READ_ONCE(g_active_cfg.stop_soc);
+	batt_max = READ_ONCE(g_active_cfg.batt_max_temp);
+	if (stop_s < 100 && (soc >= stop_s || (READ_ONCE(sm_soc_latched) && soc > stop_s - 3)))
 		return 0;
-	if (btemp >= g_active_cfg.batt_max_temp)
+	if (btemp >= batt_max)
 		return 0;
 
 	if (!get_votable_name(votable_ptr, vname, sizeof(vname)))
@@ -1002,8 +1114,7 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!is_vooc_allow && !is_curr_votable(vname))
 		return 0;
 
-	memset(cname, 0, sizeof(cname));
-	if (rd_mem(cname, (const void *)client_ptr, sizeof(cname) - 1) != 0)
+	if (rd_str(cname, (const void *)client_ptr, sizeof(cname)) != 0)
 		return 0;
 
 	if (is_vooc_allow) {

@@ -13,7 +13,12 @@ MTK_CUSTOM_CONF="$MTK_CUSTOM_DIR/thermal.conf"
 MTK_INTF="/vendor/bin/thermal_intf"
 MTK_TARGET="/vendor/bin/thermal_core"
 _KVER=$(uname -r 2>/dev/null | sed -n 's/^\([0-9]*\.[0-9]*\).*/\1/p')
-if [ -n "$_KVER" ] && [ -f "$MODDIR/tools/ko/$_KVER/svooc_tune.ko" ]; then
+_PSZ=$(getconf PAGESIZE 2>/dev/null || echo 4096)
+_KTAG="$_KVER"
+[ "$_PSZ" = "16384" ] && [ -n "$_KVER" ] && _KTAG="${_KVER}-16k"
+if [ -n "$_KTAG" ] && [ -f "$MODDIR/tools/ko/$_KTAG/svooc_tune.ko" ]; then
+    SVOOC_KO="$MODDIR/tools/ko/$_KTAG/svooc_tune.ko"
+elif [ -n "$_KVER" ] && [ -f "$MODDIR/tools/ko/$_KVER/svooc_tune.ko" ]; then
     SVOOC_KO="$MODDIR/tools/ko/$_KVER/svooc_tune.ko"
 else
     SVOOC_KO="$MODDIR/tools/svooc_tune.ko"
@@ -100,8 +105,27 @@ fpsgo_read_val() {
     [ -r "$1" ] && cat "$1" 2>/dev/null | tr -d '\r\n ' || echo "-1"
 }
 
+num_or() {
+    case "$1" in
+        ""|*[!0-9-]*) echo "$2" ;;
+        -|*-?*-*) echo "$2" ;;
+        *) echo "$1" ;;
+    esac
+}
+
 votable_is_writable() {
-    [ -e "$1" ]
+    [ -e "$1" ] || return 1
+    case "$(ls -l "$1" 2>/dev/null)" in
+        -??w*|-?????w*|-????????w*) return 0 ;;
+    esac
+    _ACT=$(cat "$1" 2>/dev/null | tr -d '\r\n ')
+    if [ "$_ACT" = "1" ]; then
+        case "$1" in
+            */COOL_DOWN/force_active) [ -f /data/adb/horae_policy/votable_cooldown_off ] && return 0 ;;
+            */force_active) [ -f /data/adb/horae_policy/votable_curr_override ] && return 0 ;;
+        esac
+    fi
+    return 1
 }
 
 votable_force_set() {
@@ -236,9 +260,14 @@ status)
     USB_TYPE=$(cat /sys/class/power_supply/usb/type 2>/dev/null | tr -d '\r\n ')
     USB_SUB=$(grep -o '\[[^]]*\]' /sys/class/power_supply/usb/usb_type 2>/dev/null | tr -d '[]\r\n ')
     USB_VBUS_RAW=$(cat /sys/class/power_supply/usb/voltage_now 2>/dev/null | tr -d '\r\n ')
-    USB_VBUS=$(awk -v v="${USB_VBUS_RAW:-0}" 'BEGIN{ v+=0; if (v>100000 || v<-100000) v=int(v/1000); printf "%d", (v<0?-v:v) }')
     USB_IBUS_RAW=$(cat /sys/class/power_supply/usb/current_now 2>/dev/null | tr -d '\r\n ')
-    USB_IBUS=$(awk -v v="${USB_IBUS_RAW:-0}" 'BEGIN{ v+=0; if (v>100000 || v<-100000) v=int(v/1000); printf "%d", (v<0?-v:v) }')
+    if [ "${USB_ONLINE:-0}" = "1" ]; then
+        USB_VBUS=$(awk -v v="${USB_VBUS_RAW:-0}" 'BEGIN{ v+=0; if (v<0) v=-v; if (v>30000) v=int(v/1000); printf "%d", v }')
+        USB_IBUS=$(awk -v v="${USB_IBUS_RAW:-0}" 'BEGIN{ v+=0; if (v<0) v=-v; if (v>20000) v=int(v/1000); printf "%d", v }')
+    else
+        USB_VBUS=0
+        USB_IBUS=0
+    fi
 
     HAS_DEFAULT="false"
     HAS_HYPER="false"
@@ -404,13 +433,48 @@ status)
         fi
     fi
 
+    TEMP=$(num_or "$TEMP" 0)
+    VBAT=$(num_or "$VBAT" 0)
+    SOC=$(num_or "$SOC" 0)
+    CURR=$(num_or "$CURR" 0)
+    USB_VBUS=$(num_or "$USB_VBUS" 0)
+    IBUS=$(num_or "$IBUS" 0)
+    COOL=$(num_or "$COOL" 0)
+    FAST=$(num_or "$FAST" 0)
+    USB_ONLINE=$(num_or "$USB_ONLINE" 0)
+    AP_NTC=$(num_or "$AP_NTC" 0)
+    MTK_COOL_STATE=$(num_or "$MTK_COOL_STATE" 0)
+    CD_ACT=$(num_or "$CD_ACT" 0)
+    CD_VAL=$(num_or "$CD_VAL" 0)
+    CHG_VACT=$(num_or "$CHG_VACT" 0)
+    CHG_VVAL=$(num_or "$CHG_VVAL" 0)
+    VOOC_ING=$(num_or "$VOOC_ING" 0)
+    PPS_ING=$(num_or "$PPS_ING" 0)
+    SV_EN=$(num_or "$SV_EN" 0)
+    SV_READY=$(num_or "$SV_READY" 0)
+    SV_MIN=$(num_or "$SV_MIN" 0)
+    SV_MAX=$(num_or "$SV_MAX" 0)
+    SV_SMAX=$(num_or "$SV_SMAX" 0)
+    SV_IDX=$(num_or "$SV_IDX" -1)
+    SV_TEMP=$(num_or "$SV_TEMP" 0)
+    SV_OUT=$(num_or "$SV_OUT" 0)
+    SV_HOLD=$(num_or "$SV_HOLD" 12)
+    SV_HYST=$(num_or "$SV_HYST" 4)
+    SV_SLOPE=$(num_or "$SV_SLOPE" 15)
+    SV_SAFE=$(num_or "$SV_SAFE" 445)
+    SV_BTEMP=$(num_or "$SV_BTEMP" 480)
+    SV_SOC=$(num_or "$SV_SOC" 80)
+    SV_AP=$(num_or "$SV_AP" 620)
+    SV_LED=$(num_or "$SV_LED" 0)
+    SV_SMART=$(num_or "$SV_SMART" 1)
+
     printf '{"pid":"%s","injected":%s,"temp":%s,"vbat":%s,"soc":%s,"curr":%s,"vbus":%s,"ibus":%s,"cool_down":%s,"fast_type":%s,"usb_online":%s,"usb_type":"%s","usb_sub":"%s","vooc_eff":"%s","wired_eff":"%s","has_default":%s,"has_hyper":%s,"mtk_supported":%s,"mtk_pid":"%s","mtk_injected":%s,"mtk_chg_disabled":%s,"ap_ntc":%s,"mtk_cooler_state":%s,"votable_supported":%s,"votable_writable":%s,"cd_force_active":%s,"cd_force_val":%s,"cd_eff":"%s","chg_vname":"%s","chg_force_active":%s,"chg_force_val":%s,"chg_eff":"%s","vooc_ing":%s,"pps_ing":%s,"vp_votes":"%s","vot_src":"%s","vot_items":"%s","sv_ko":%s,"sv_loaded":%s,"sv_en":%s,"sv_ready":%s,"sv_min":%s,"sv_max":%s,"sv_smax":%s,"sv_idx":%s,"sv_temp":%s,"sv_out":%s,"sv_steps":"%s","sv_hold":%s,"sv_hyst":%s,"sv_slope":%s,"sv_safe":%s,"sv_btemp":%s,"sv_soc":%s,"sv_ap":%s,"sv_led":%s,"sv_smart":%s}\n' \
-        "$PID" "$INJECTED" "${TEMP:-0}" "${VBAT:-0}" "${SOC:-0}" "${CURR:-0}" "${USB_VBUS:-0}" "${IBUS:-0}" "${COOL:-0}" "${FAST:-0}" "${USB_ONLINE:-0}" "$USB_TYPE" "$USB_SUB" "${VOOC_EFF:-0}" "${WIRED_EFF:-0}" "$HAS_DEFAULT" "$HAS_HYPER" \
-        "$MTK_SUP" "$MTK_PID" "$MTK_INJ" "$MTK_DIS" "${AP_NTC:-0}" "${MTK_COOL_STATE:-0}" \
-        "$VOT_SUP" "$VOT_WR" "${CD_ACT:-0}" "${CD_VAL:-0}" "$CD_EFF" "$CHG_VNAME" "${CHG_VACT:-0}" "${CHG_VVAL:-0}" "$CHG_VEFF" \
-        "${VOOC_ING:-0}" "${PPS_ING:-0}" "$VP_VOTES" "$VOT_ACTIVE_SRC" "$VOT_ITEMS" \
-        "$SV_KO" "$SV_LOADED" "${SV_EN:-0}" "${SV_READY:-0}" "${SV_MIN:-0}" "${SV_MAX:-0}" "${SV_SMAX:-0}" "${SV_IDX:--1}" "${SV_TEMP:-0}" "${SV_OUT:-0}" \
-        "$SV_STEPS" "${SV_HOLD:-12}" "${SV_HYST:-4}" "${SV_SLOPE:-15}" "${SV_SAFE:-445}" "${SV_BTEMP:-480}" "${SV_SOC:-80}" "${SV_AP:-620}" "${SV_LED:-0}" "${SV_SMART:-1}"
+        "$PID" "$INJECTED" "$TEMP" "$VBAT" "$SOC" "$CURR" "$USB_VBUS" "$IBUS" "$COOL" "$FAST" "$USB_ONLINE" "$USB_TYPE" "$USB_SUB" "${VOOC_EFF:-0}" "${WIRED_EFF:-0}" "$HAS_DEFAULT" "$HAS_HYPER" \
+        "$MTK_SUP" "$MTK_PID" "$MTK_INJ" "$MTK_DIS" "$AP_NTC" "$MTK_COOL_STATE" \
+        "$VOT_SUP" "$VOT_WR" "$CD_ACT" "$CD_VAL" "$CD_EFF" "$CHG_VNAME" "$CHG_VACT" "$CHG_VVAL" "$CHG_VEFF" \
+        "$VOOC_ING" "$PPS_ING" "$VP_VOTES" "$VOT_ACTIVE_SRC" "$VOT_ITEMS" \
+        "$SV_KO" "$SV_LOADED" "$SV_EN" "$SV_READY" "$SV_MIN" "$SV_MAX" "$SV_SMAX" "$SV_IDX" "$SV_TEMP" "$SV_OUT" \
+        "$SV_STEPS" "$SV_HOLD" "$SV_HYST" "$SV_SLOPE" "$SV_SAFE" "$SV_BTEMP" "$SV_SOC" "$SV_AP" "$SV_LED" "$SV_SMART"
     ;;
 
 read)

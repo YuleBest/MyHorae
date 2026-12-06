@@ -281,6 +281,12 @@ fn remote_call(pid: i32, orig: &UserPtRegs, func: u64, args: &[u64]) -> Result<u
     }
 
     let out = get_regs(pid)?;
+    if out.pc != 0 {
+        return Err(format!(
+            "remote call crashed with SIGSEGV at pc=0x{:x}",
+            out.pc
+        ));
+    }
     Ok(out.regs[0])
 }
 

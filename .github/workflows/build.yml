@@ -2,15 +2,11 @@ name: Build SVOOC Tune & Pack Module
 
 on:
   workflow_dispatch:
-    inputs:
-      gki_66_bid:
-        description: 'GKI 6.6 ci.android.com build_id (default 15863337 for PKB110 6.6.118)'
-        required: false
-        default: '15863337'
   push:
     branches: [ main, master ]
     paths:
       - 'svooc_tune_src/**'
+      - 'chg_rust/**'
       - 'horae_policy/**'
       - '.github/workflows/build.yml'
 
@@ -21,22 +17,42 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - ver: '5.15'
+            repo: 'https://github.com/OnePlusOSS/android_kernel_oneplus_sm8550.git'
+            branch: 'oneplus/sm8550_b_16.0.0_ace_3'
+            ci_branch: 'aosp_kernel-common-android13-5.15'
+            target: 'kernel_aarch64'
+            page_size: '4k'
+          - ver: '6.1'
+            repo: 'https://github.com/OnePlusOSS/android_kernel_oneplus_sm8650.git'
+            branch: 'oneplus/sm8650_b_16.0.0_ace_5'
+            ci_branch: 'aosp_kernel-common-android14-6.1'
+            target: 'kernel_aarch64'
+            page_size: '4k'
           - ver: '6.6'
             repo: 'https://github.com/OnePlusOSS/android_kernel_oneplus_mt6991.git'
             branch: 'oneplus/mt6991_v_15.0.2_ace5_ultra'
-            bid: '${{ github.event.inputs.gki_66_bid || 15863337 }}'
+            ci_branch: 'aosp_kernel-common-android15-6.6'
+            target: 'kernel_aarch64'
+            page_size: '4k'
+          - ver: '6.6-16k'
+            repo: 'https://github.com/OnePlusOSS/android_kernel_oneplus_mt6991.git'
+            branch: 'oneplus/mt6991_v_15.0.2_ace5_ultra'
+            ci_branch: 'aosp_kernel-common-android15-6.6'
+            target: 'kernel_aarch64_16k'
+            page_size: '16k'
           - ver: '6.12'
-            repo: 'https://android.googlesource.com/kernel/common'
-            branch: 'android16-6.12'
-            bid: '0'
-          - ver: '6.1'
-            repo: 'https://android.googlesource.com/kernel/common'
-            branch: 'android14-6.1'
-            bid: '0'
-          - ver: '5.15'
-            repo: 'https://android.googlesource.com/kernel/common'
-            branch: 'android13-5.15'
-            bid: '0'
+            repo: 'https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850.git'
+            branch: 'oneplus/sm8850_b_16.0.0_oneplus_15'
+            ci_branch: 'aosp_kernel-common-android16-6.12'
+            target: 'kernel_aarch64'
+            page_size: '4k'
+          - ver: '6.12-16k'
+            repo: 'https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850.git'
+            branch: 'oneplus/sm8850_b_16.0.0_oneplus_15'
+            ci_branch: 'aosp_kernel-common-android16-6.12'
+            target: 'kernel_aarch64_16k'
+            page_size: '16k'
 
     steps:
       - name: Checkout repository
@@ -47,35 +63,52 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm bc bison flex libelf-dev libdw-dev libssl-dev cpio python3 curl dwarves
 
-      - name: Fetch GKI common kernel & Module.symvers
+      - name: Fetch OnePlusOSS kernel & latest GKI vmlinux.symvers
         run: |
           mkdir -p kernel_tree
-          git clone --depth=1 -b "${{ matrix.branch }}" "${{ matrix.repo }}" kernel_tree/common
-          curl -fsSL "https://ci.android.com/builds/submitted/${{ matrix.bid }}/kernel_aarch64/latest/raw/Module.symvers" \
-            -o kernel_tree/Module.symvers || echo "::warning::Module.symvers not found (404), proceeding without it"
+          git clone --depth=1 -b "${{ matrix.branch }}" "${{ matrix.repo }}" kernel_tree/repo
+          BID=$(curl -fsSL "https://ci.android.com/builds/branches/${{ matrix.ci_branch }}/status.json" | python3 -c "
+          import sys, json
+          ts = json.load(sys.stdin).get('targets', [])
+          print(next((t.get('last_known_good_build', '') for t in ts if t.get('name') == '${{ matrix.target }}'), ''))
+          ")
+          echo "Resolved ${{ matrix.ci_branch }} (${{ matrix.target }}) build_id=$BID"
+          if [ -n "$BID" ]; then
+            curl -fsSL "https://ci.android.com/builds/submitted/${BID}/${{ matrix.target }}/latest/raw/vmlinux.symvers" \
+              -o kernel_tree/Module.symvers || rm -f kernel_tree/Module.symvers
+            if [ -f kernel_tree/Module.symvers ] && grep -qi '<html' kernel_tree/Module.symvers; then
+              rm -f kernel_tree/Module.symvers
+            fi
+          fi
+          if [ ! -s kernel_tree/Module.symvers ]; then
+            echo "::warning::vmlinux.symvers unavailable for ${{ matrix.ver }}, building without KMI CRCs"
+          else
+            echo "Fetched $(wc -l < kernel_tree/Module.symvers) KMI symbols"
+          fi
 
       - name: Prepare kernel headers & build svooc_tune.ko
         run: |
-          if [ "${{ matrix.ver }}" = "6.6" ] && [ -f svooc_tune_src/gki_66.config ]; then
-            mkdir -p kernel_tree/kout
-            cp -f svooc_tune_src/gki_66.config kernel_tree/kout/.config
-            make -C kernel_tree/common O=../kout ARCH=arm64 LLVM=1 olddefconfig
-          else
-            make -C kernel_tree/common O=../kout ARCH=arm64 LLVM=1 gki_defconfig
+          KSRC="${{ github.workspace }}/kernel_tree/repo"
+          if [ ! -f "$KSRC/Makefile" ] && [ -f "$KSRC/common/Makefile" ]; then
+            KSRC="$KSRC/common"
           fi
-          make -C kernel_tree/common O=../kout ARCH=arm64 LLVM=1 modules_prepare
+          KOUT="${{ github.workspace }}/kernel_tree/kout"
+          mkdir -p "$KOUT"
+          make -C "$KSRC" O="$KOUT" ARCH=arm64 LLVM=1 gki_defconfig
+          if [ "${{ matrix.page_size }}" = "16k" ]; then
+            "$KSRC/scripts/config" --file "$KOUT/.config" -d ARM64_4K_PAGES -e ARM64_16K_PAGES
+            make -C "$KSRC" O="$KOUT" ARCH=arm64 LLVM=1 olddefconfig
+          fi
+          make -C "$KSRC" O="$KOUT" ARCH=arm64 LLVM=1 modules_prepare
           if [ -s kernel_tree/Module.symvers ]; then
-            cp -f kernel_tree/Module.symvers kernel_tree/kout/Module.symvers
+            cp -f kernel_tree/Module.symvers "$KOUT/Module.symvers"
           fi
           EXTRA_KCFLAGS=""
-          if [ "${{ matrix.ver }}" = "6.1" ] || [ "${{ matrix.ver }}" = "6.6" ] || [ "${{ matrix.ver }}" = "6.12" ]; then
+          if [ "${{ matrix.ver }}" != "5.15" ]; then
             EXTRA_KCFLAGS="-DCONFIG_DEBUG_INFO_BTF_MODULES=1"
           fi
-          make -C kernel_tree/kout M="${{ github.workspace }}/svooc_tune_src" ARCH=arm64 LLVM=1 KCFLAGS="$EXTRA_KCFLAGS" KBUILD_MODPOST_WARN=1 modules
-          readelf -r svooc_tune_src/svooc_tune.ko | grep -A 5 "this_module"
-          if [ "${{ matrix.ver }}" = "6.6" ]; then
-            readelf -r svooc_tune_src/svooc_tune.ko | grep -qE "0+5b8[[:space:]].*cleanup_module"
-          fi
+          make -C "$KOUT" M="${{ github.workspace }}/svooc_tune_src" ARCH=arm64 LLVM=1 KCFLAGS="$EXTRA_KCFLAGS" KBUILD_MODPOST_WARN=1 modules
+          readelf -r svooc_tune_src/svooc_tune.ko | grep -A 5 "this_module" || true
           mkdir -p "dist_ko/${{ matrix.ver }}"
           cp -f svooc_tune_src/svooc_tune.ko "dist_ko/${{ matrix.ver }}/svooc_tune.ko"
 

@@ -5,8 +5,10 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const SRC_PREFIX: &[u8] = b"/odm/firmware/fastchg/";
-const DST_PREFIX: &[u8] = b"/data/oplus_lib/";
+const REDIRECT_RULES: &[(&[u8], &[u8])] = &[
+    (b"/odm/firmware/fastchg/", b"/data/oplus_lib/"),
+    (b"/vendor/etc/thermal/", b"/data/vendor/thermal/custom/"),
+];
 
 const F_OK: c_int = 0;
 const O_CREAT: c_int = 0o100;
@@ -42,26 +44,31 @@ extern "C" {
 
 const _SC_PAGESIZE: c_int = 39;
 
-/// Map `/odm/firmware/fastchg/.../<basename>` to `/data/oplus_lib/<basename>` if it exists.
+/// Map `/odm/firmware/fastchg/.../<basename>` -> `/data/oplus_lib/<basename>`
+/// and `/vendor/etc/thermal/.../<basename>` -> `/data/vendor/thermal/custom/<basename>` if present.
 fn resolve_path<'a>(pathname: *const c_char, buf: &'a mut [u8; 512]) -> *const c_char {
     if pathname.is_null() {
         return pathname;
     }
     let c_str = unsafe { CStr::from_ptr(pathname) };
     let bytes = c_str.to_bytes();
-    if !bytes.starts_with(SRC_PREFIX) {
-        return pathname;
-    }
+    let dst_prefix = match REDIRECT_RULES
+        .iter()
+        .find(|(src, _)| bytes.starts_with(src))
+    {
+        Some((_, dst)) => *dst,
+        None => return pathname,
+    };
     let basename = match bytes.iter().rposition(|&b| b == b'/') {
         Some(pos) => &bytes[pos + 1..],
         None => return pathname,
     };
-    if basename.is_empty() || DST_PREFIX.len() + basename.len() + 1 > buf.len() {
+    if basename.is_empty() || dst_prefix.len() + basename.len() + 1 > buf.len() {
         return pathname;
     }
-    buf[..DST_PREFIX.len()].copy_from_slice(DST_PREFIX);
-    buf[DST_PREFIX.len()..DST_PREFIX.len() + basename.len()].copy_from_slice(basename);
-    buf[DST_PREFIX.len() + basename.len()] = 0;
+    buf[..dst_prefix.len()].copy_from_slice(dst_prefix);
+    buf[dst_prefix.len()..dst_prefix.len() + basename.len()].copy_from_slice(basename);
+    buf[dst_prefix.len() + basename.len()] = 0;
 
     let mapped_ptr = buf.as_ptr() as *const c_char;
     let orig_access_addr = ORIG_ACCESS.load(Ordering::Relaxed);
@@ -237,6 +244,30 @@ struct Elf64Rela {
     r_addend: i64,
 }
 
+fn find_page_prot(addr: usize) -> Option<c_int> {
+    let file = File::open("/proc/self/maps").ok()?;
+    let reader = BufReader::new(file);
+    for line in reader.lines().map_while(Result::ok) {
+        let mut parts = line.split_whitespace();
+        let range = parts.next()?;
+        let perms = parts.next()?;
+        let mut bounds = range.split('-');
+        let start = usize::from_str_radix(bounds.next()?, 16).ok()?;
+        let end = usize::from_str_radix(bounds.next()?, 16).ok()?;
+        if addr >= start && addr < end {
+            let mut prot = 0;
+            if perms.as_bytes().first() == Some(&b'r') {
+                prot |= PROT_READ;
+            }
+            if perms.as_bytes().get(1) == Some(&b'w') {
+                prot |= PROT_WRITE;
+            }
+            return Some(prot);
+        }
+    }
+    None
+}
+
 fn find_exe_base() -> Option<usize> {
     let exe_path = std::fs::read_link("/proc/self/exe")
         .ok()
@@ -246,7 +277,10 @@ fn find_exe_base() -> Option<usize> {
     for line in reader.lines().map_while(Result::ok) {
         let matched = match &exe_path {
             Some(p) => line.contains(p.as_str()),
-            None => line.contains("vendor.oplus.hardware.charger") && line.contains("service"),
+            None => {
+                (line.contains("vendor.oplus.hardware.charger") && line.contains("service"))
+                    || line.contains("/thermal_core")
+            }
         };
         if matched {
             let addr_hex = line.split('-').next()?;
@@ -336,13 +370,19 @@ unsafe fn patch_got(base: usize) {
 
         let got_entry = load_bias.wrapping_add(rela.r_offset as usize) as *mut usize;
         let page_start = (got_entry as usize) & !(page_size - 1);
-        if mprotect(page_start as *mut c_void, page_size, PROT_READ | PROT_WRITE) == 0 {
+        let orig_prot = find_page_prot(page_start).unwrap_or(PROT_READ | PROT_WRITE);
+        let need_mprotect = (orig_prot & PROT_WRITE) == 0;
+        if !need_mprotect
+            || mprotect(page_start as *mut c_void, page_size, PROT_READ | PROT_WRITE) == 0
+        {
             let orig = *got_entry;
             if orig != replacement {
                 slot_storage.store(orig, Ordering::Relaxed);
                 *got_entry = replacement;
             }
-            let _ = mprotect(page_start as *mut c_void, page_size, PROT_READ);
+            if need_mprotect {
+                let _ = mprotect(page_start as *mut c_void, page_size, orig_prot);
+            }
         }
     }
 }
