@@ -2541,7 +2541,8 @@ html[data-theme="dark"] .mode-slider {
               <span>双电芯</span>
             </label>
           </div>
-          <div class="chg-hero-sub" id="chgHeroSub">电芯 <span id="chgMCurr">-- A</span><span id="chgMIbus"></span></div>
+          <div class="chg-hero-sub" id="chgHeroSub">电池电流 <span id="chgMCurr">-- A</span></div>
+          <div class="chg-hero-sub" id="chgMIbus" style="margin-top:2px;display:none"></div>
         </div>
         <div class="chg-hero-side">
           <div class="chg-hero-soc" id="chgMSoc">--%</div>
@@ -5023,10 +5024,10 @@ function chgRenderMetrics() {
     const vbus = Number(chgLastStatus.vbus) || 0;
     if (online && (ibus > 0 || vbus > 0)) {
       const parts = [];
+      if (ibus > 0) parts.push('充电器电流 ' + (ibus / 1000).toFixed(2) + 'A');
       if (vbus > 0) parts.push((vbus / 1000).toFixed(2) + 'V');
-      if (ibus > 0) parts.push((ibus / 1000).toFixed(2) + 'A');
-      ibusEl.textContent = ' · 输入 ' + parts.join(' / ');
-      ibusEl.style.display = 'inline';
+      ibusEl.textContent = parts.join(' · ');
+      ibusEl.style.display = 'block';
     } else {
       ibusEl.textContent = '';
       ibusEl.style.display = 'none';
@@ -5040,7 +5041,10 @@ function chgRenderMetrics() {
 
   const protoEl = $('chgMProto');
   if (protoEl) {
-    protoEl.textContent = chgFormatProtocol(chgLastStatus);
+    const proto = chgFormatProtocol(chgLastStatus);
+    const rawNego = Number(chgLastStatus.nego_pwr) || 0;
+    const negoW = rawNego >= 1000 ? Math.round(rawNego / 1000) : rawNego;
+    protoEl.textContent = (online && negoW > 0) ? `${proto} · 协商 ${negoW}W` : proto;
     protoEl.style.color = online ? 'var(--md-primary)' : 'var(--md-on-surface-variant)';
   }
   chgRenderVoters(chgLastStatus);
@@ -5081,7 +5085,7 @@ function chgRenderVoters(s) {
     const parts = String(s.vp_votes).split(',').map(Number);
     if (parts.length >= 4 && parts.every(n => Number.isFinite(n))) {
       const [maxC, apC, tempC, fullC] = parts;
-      srcLabel = '· SVOOC (输入端)';
+      srcLabel = '· SVOOC (充电器电流)';
       items = [
         { label: 'DTBO曲线', ma: maxC * 100, text: maxC > 0 ? (maxC / 10).toFixed(1) + ' A' : '--' },
         { label: '上层温控', ma: apC * 100, text: apC > 0 ? (apC / 10).toFixed(1) + ' A' : '--' },
@@ -5117,9 +5121,9 @@ function chgRenderVoters(s) {
 
   if (items.length === 0 && s.vot_items) {
     const srcName = String(s.vot_src || '');
-    const domainTag = (srcName === 'VOOC_CURR' || srcName === 'PPS_CURR' || srcName === 'UFCS_CURR')
-      ? ' (输入端)'
-      : (srcName === 'WIRED_FCC' || srcName === 'FCC') ? ' (电池端)' : '';
+    const domainTag = (srcName === 'VOOC_CURR' || srcName === 'PPS_CURR' || srcName === 'UFCS_CURR' || srcName === 'WIRED_ICL')
+      ? ' (充电器电流)'
+      : (srcName === 'WIRED_FCC' || srcName === 'FCC') ? ' (电池电流)' : '';
     srcLabel = srcName ? ('· ' + srcName + domainTag) : '';
     const raw = String(s.vot_items).split(',').filter(Boolean);
     items = raw.map(pair => {
