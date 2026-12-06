@@ -1353,26 +1353,28 @@ pre.log-box {
 html[data-theme="light"] {
   color-scheme: light;
 
-  /* Apple Liquid Glass Design Tokens (Light) */
+  /* Apple Liquid Glass Design Tokens (Light · Monet --seed-h reactive) */
   --bg:        #f5f5f7;
   --surface:   #ffffff;
   --hover:     #fbfbfd;
-  --text:      #1d1d1f;
-  --text-body: #424245;
-  --text-2:    #6e6e73;
-  --text-3:    #86868b;
+  --text:      hsl(var(--seed-h), 14%, 12%);
+  --text-body: hsl(var(--seed-h), 10%, 26%);
+  --text-2:    hsl(var(--seed-h), 9%, 42%);
+  --text-3:    hsl(var(--seed-h), 6%, 54%);
   --text-4:    #aeaeb2;
   --faint:     #d2d2d7;
   --hairline:  rgba(0, 0, 0, 0.07);
   --track:     #e8e8ed;
 
-  --accent:      #0071e3;
-  --accent-link: #0066cc;
-  --indigo:      #5e5ce6;
+  --accent:      hsl(var(--seed-h), 92%, 44%);
+  --accent-link: hsl(var(--seed-h), 90%, 36%);
+  --accent-soft: hsla(var(--seed-h), 88%, 48%, 0.12);
+  --accent-ring: hsla(var(--seed-h), 88%, 48%, 0.22);
+  --indigo:      hsl(calc(var(--seed-h) + 28), 80%, 54%);
   --heat:        #ff6b00;
   --heat-bg:     rgba(255, 107, 0, 0.10);
   --live:        #30d158;
-  --grad-cta:    linear-gradient(135deg, #0071e3 0%, #5e5ce6 100%);
+  --grad-cta:    linear-gradient(135deg, var(--accent) 0%, var(--indigo) 100%);
 
   --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display',
           'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
@@ -1388,7 +1390,7 @@ html[data-theme="light"] {
 
   --sh-card:    0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.05);
   --sh-panel:   0 1px 3px rgba(0, 0, 0, 0.05), 0 14px 40px rgba(0, 0, 0, 0.05);
-  --sh-cta:     0 12px 32px rgba(0, 113, 227, 0.26);
+  --sh-cta:     0 12px 32px hsla(var(--seed-h), 85%, 45%, 0.28);
   --sh-overlay: 0 2px 8px rgba(0, 0, 0, 0.10), 0 30px 80px rgba(0, 0, 0, 0.22);
 
   --ease-spring:    cubic-bezier(0.32, 0.72, 0, 1);
@@ -1409,13 +1411,13 @@ html[data-theme="light"] {
   --glass-modal-tint:        rgba(255, 255, 255, 0.78);
   --glass-scrim:             rgba(20, 22, 30, 0.34);
 
-  --glass-mesh-violet:        rgba(139, 92, 246, 0.16);
-  --glass-mesh-pink:          rgba(236, 72, 153, 0.12);
-  --glass-mesh-cyan:          rgba(6, 182, 212, 0.12);
-  --glass-mesh-corner-top:    rgba(0, 113, 227, 0.07);
-  --glass-mesh-corner-bottom: rgba(94, 92, 230, 0.08);
+  --glass-mesh-violet:        hsla(var(--seed-h), 82%, 58%, 0.16);
+  --glass-mesh-pink:          hsla(calc(var(--seed-h) + 42), 78%, 60%, 0.13);
+  --glass-mesh-cyan:          hsla(calc(var(--seed-h) - 32), 76%, 54%, 0.12);
+  --glass-mesh-corner-top:    hsla(var(--seed-h), 86%, 52%, 0.10);
+  --glass-mesh-corner-bottom: hsla(calc(var(--seed-h) + 28), 78%, 54%, 0.10);
 
-  /* Map legacy MD3 variables cleanly to Apple palette */
+  /* Map legacy MD3 variables cleanly to Monet-reactive Apple palette */
   --md-background:                 var(--bg);
   --md-on-background:              var(--text);
   --md-surface:                    var(--bg);
@@ -1430,10 +1432,10 @@ html[data-theme="light"] {
   --md-outline-variant:            var(--hairline);
   --md-primary:                    var(--accent);
   --md-on-primary:                 #ffffff;
-  --md-primary-container:          rgba(0, 113, 227, 0.11);
+  --md-primary-container:          var(--accent-soft);
   --md-on-primary-container:       var(--accent-link);
-  --md-secondary-container:        rgba(0, 0, 0, 0.055);
-  --md-on-secondary-container:     var(--text);
+  --md-secondary-container:        hsla(var(--seed-h), 26%, 46%, 0.10);
+  --md-on-secondary-container:     var(--accent-link);
   --md-error:                      #ff3b30;
   --md-on-error:                   #ffffff;
   --md-error-container:            rgba(255, 59, 48, 0.12);
@@ -1448,24 +1450,27 @@ html[data-theme="dark"] {
   --bg:        #0a0a0c;
   --surface:   #1c1c1e;
   --hover:     #242426;
-  --text:      #f5f5f7;
-  --text-body: #d1d1d6;
-  --text-2:    #a1a1a6;
-  --text-3:    #8e8e93;
+  --text:      hsl(var(--seed-h), 16%, 95%);
+  --text-body: hsl(var(--seed-h), 12%, 82%);
+  --text-2:    hsl(var(--seed-h), 10%, 66%);
+  --text-3:    hsl(var(--seed-h), 8%, 56%);
   --text-4:    #636366;
   --faint:     #3a3a3c;
   --hairline:  rgba(255, 255, 255, 0.09);
   --track:     #38383a;
 
-  --accent:      #0a84ff;
-  --accent-link: #409cff;
+  --accent:      hsl(var(--seed-h), 92%, 62%);
+  --accent-link: hsl(var(--seed-h), 94%, 72%);
+  --accent-soft: hsla(var(--seed-h), 86%, 60%, 0.20);
+  --accent-ring: hsla(var(--seed-h), 90%, 62%, 0.28);
+  --indigo:      hsl(calc(var(--seed-h) + 28), 84%, 66%);
   --heat:        #ff9f0a;
   --heat-bg:     rgba(255, 159, 10, 0.16);
   --live:        #30d158;
 
   --sh-card:    0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px rgba(0, 0, 0, 0.32);
   --sh-panel:   0 1px 3px rgba(0, 0, 0, 0.34), 0 16px 40px rgba(0, 0, 0, 0.42);
-  --sh-cta:     0 14px 36px rgba(10, 132, 255, 0.32);
+  --sh-cta:     0 14px 36px hsla(var(--seed-h), 90%, 55%, 0.34);
   --sh-overlay: 0 2px 10px rgba(0, 0, 0, 0.42), 0 32px 84px rgba(0, 0, 0, 0.62);
 
   --glass-tint-top:          rgba(255, 255, 255, 0.08);
@@ -1482,11 +1487,11 @@ html[data-theme="dark"] {
   --glass-modal-tint:        rgba(22, 22, 26, 0.72);
   --glass-scrim:             rgba(0, 0, 0, 0.56);
 
-  --glass-mesh-violet:        rgba(139, 92, 246, 0.24);
-  --glass-mesh-pink:          rgba(236, 72, 153, 0.18);
-  --glass-mesh-cyan:          rgba(6, 182, 212, 0.16);
-  --glass-mesh-corner-top:    rgba(10, 132, 255, 0.14);
-  --glass-mesh-corner-bottom: rgba(94, 92, 230, 0.24);
+  --glass-mesh-violet:        hsla(var(--seed-h), 84%, 58%, 0.24);
+  --glass-mesh-pink:          hsla(calc(var(--seed-h) + 42), 80%, 58%, 0.18);
+  --glass-mesh-cyan:          hsla(calc(var(--seed-h) - 32), 78%, 54%, 0.16);
+  --glass-mesh-corner-top:    hsla(var(--seed-h), 88%, 58%, 0.16);
+  --glass-mesh-corner-bottom: hsla(calc(var(--seed-h) + 28), 80%, 56%, 0.22);
 
   --md-background:                 var(--bg);
   --md-on-background:              var(--text);
@@ -1502,10 +1507,10 @@ html[data-theme="dark"] {
   --md-outline-variant:            var(--hairline);
   --md-primary:                    var(--accent);
   --md-on-primary:                 #ffffff;
-  --md-primary-container:          rgba(10, 132, 255, 0.18);
-  --md-on-primary-container:       #64b5ff;
-  --md-secondary-container:        rgba(255, 255, 255, 0.08);
-  --md-on-secondary-container:     var(--text);
+  --md-primary-container:          var(--accent-soft);
+  --md-on-primary-container:       var(--accent-link);
+  --md-secondary-container:        hsla(var(--seed-h), 32%, 65%, 0.14);
+  --md-on-secondary-container:     var(--accent-link);
   --md-error:                      #ff453a;
   --md-on-error:                   #ffffff;
   --md-error-container:            rgba(255, 69, 58, 0.18);
@@ -1615,6 +1620,11 @@ body::before {
   font-weight: 650;
   letter-spacing: -0.01em;
 }
+.text-btn,
+.slider-val-lbl,
+.tz-card-live {
+  color: var(--accent-link);
+}
 
 .lvl-row {
   background: transparent !important;
@@ -1627,7 +1637,7 @@ body::before {
   border-top-color: transparent !important;
 }
 
-/* Inputs */
+/* Inputs & Sliders */
 .num-input,
 .step-in,
 .coeff-in,
@@ -1645,28 +1655,43 @@ body::before {
 .proto-select:focus {
   outline: none;
   border-color: var(--accent) !important;
-  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.16) !important;
+  box-shadow: 0 0 0 3px var(--accent-ring) !important;
+}
+input[type="checkbox"],
+.md-slider {
+  accent-color: var(--accent);
 }
 
-/* 4. Buttons, Chips & Apple Segmented Pills */
+/* 4. Buttons, Chips & Apple Segmented Pills (Monet --seed-h reactive) */
 button {
   border-radius: var(--r-pill);
   font-family: var(--font);
   font-weight: 600;
   letter-spacing: -0.01em;
-  transition: transform 0.16s var(--ease-out-quart), opacity 0.16s, background-color 0.16s;
+  background-color: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  transition: transform 0.16s var(--ease-out-quart), opacity 0.16s, background-color 0.16s, color 0.16s;
 }
 button:active {
   transform: scale(0.96);
 }
 button.filled {
-  background: var(--accent);
+  background-color: var(--accent);
   color: #ffffff;
+}
+button.tonal-primary {
+  background-color: var(--accent-soft);
+  color: var(--accent-link);
+}
+button.outlined {
+  background-color: transparent;
+  border: 1px solid hsla(var(--seed-h), 40%, 50%, 0.28);
+  color: var(--accent-link);
 }
 button.icon-btn {
   border-radius: var(--r-pill);
   background: var(--md-secondary-container);
-  color: var(--text);
+  color: var(--accent-link);
   border: 1px solid var(--hairline);
 }
 .badge-tonal,
@@ -1687,15 +1712,16 @@ button.icon-btn {
 .md-seg-opt,
 .mode-opt {
   border-radius: var(--r-pill) !important;
+  background: transparent;
   color: var(--text-2);
   font-weight: 600;
 }
 .md-seg-opt.active,
 .mode-opt.active {
-  color: var(--text);
+  color: var(--accent-link);
 }
 
-/* 5. Authentic Apple iOS/macOS Switch */
+/* 5. Authentic Apple iOS/macOS Switch (Monet-reactive) */
 .md-switch {
   width: 50px !important;
   height: 30px !important;
@@ -1717,7 +1743,7 @@ button.icon-btn {
   transition: transform 0.26s var(--ease-spring) !important;
 }
 .md-switch input:checked + .md-switch-track {
-  background: var(--live) !important;
+  background: var(--accent) !important;
   border-color: transparent !important;
 }
 .md-switch input:checked + .md-switch-track .md-switch-thumb {
@@ -1742,14 +1768,14 @@ button.icon-btn {
   display: none;
 }
 .md-nav-pill {
-  background: rgba(255, 255, 255, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.65);
+  background: hsla(var(--seed-h), 55%, 94%, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.68);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
   transition: transform 0.38s var(--ease-spring), background 0.2s, box-shadow 0.2s;
 }
 html[data-theme="dark"] .md-nav-pill {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.18);
+  background: hsla(var(--seed-h), 55%, 52%, 0.22);
+  border-color: hsla(var(--seed-h), 60%, 70%, 0.24);
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.24);
 }
 .md-nav-item {
@@ -1758,16 +1784,16 @@ html[data-theme="dark"] .md-nav-pill {
   color: var(--text-2);
 }
 .md-nav-item.active {
-  color: var(--accent);
+  color: var(--accent-link);
 }
 
-/* 7. Floating Deploy CTA FAB — Branded Liquid Glass */
+/* 7. Floating Deploy CTA FAB — Branded Liquid Glass (Monet-reactive) */
 .md-efab {
   height: 50px;
   padding: 0 20px;
   border-radius: var(--r-pill);
   background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
-  color: var(--text);
+  color: var(--accent-link);
   border: 1px solid var(--glass-border);
   box-shadow:
     var(--glass-shadow),
@@ -1776,10 +1802,14 @@ html[data-theme="dark"] .md-nav-pill {
     inset 0 -1px 0 var(--glass-rim-bottom);
   backdrop-filter: blur(14px) saturate(160%);
   -webkit-backdrop-filter: blur(14px) saturate(160%);
-  transition: transform 0.22s var(--ease-spring), box-shadow 0.22s var(--ease-out-quart), background 0.2s;
+  transition: transform 0.22s var(--ease-spring), box-shadow 0.22s var(--ease-out-quart), background 0.2s, color 0.2s;
 }
 .md-efab.is-dirty {
-  background: linear-gradient(155deg, rgba(0, 113, 227, 0.82), rgba(94, 92, 230, 0.78));
+  background: linear-gradient(
+    155deg,
+    hsla(var(--seed-h), 92%, 46%, 0.86),
+    hsla(calc(var(--seed-h) + 28), 82%, 52%, 0.82)
+  );
   color: #ffffff;
   border-color: rgba(255, 255, 255, 0.35);
   box-shadow:
