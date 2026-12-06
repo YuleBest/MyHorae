@@ -204,12 +204,12 @@ static unsigned long find_strategy_desc(unsigned long reg_fn)
 }
 
 /* 校验函数体是否符合 strategy_get_data 指纹，并提取关键偏移 */
-static bool scan_strategy_get_data(unsigned long fn, struct strat_desc *sd)
+static bool scan_strategy_get_data(unsigned long fn, struct strat_desc *sd, bool *uses_x1_out)
 {
 	u32 w[160];
 	u32 base_mask = 1u << 0; /* x0 = strategy struct */
 	int i;
-	bool has_stride = false;
+	bool has_stride = false, uses_x1 = false;
 	int rows_off = -1, lvl_off = -1, temp_off = -1;
 
 	if (!a64_entry_ok(rd_u32(fn)))
@@ -219,6 +219,12 @@ static bool scan_strategy_get_data(unsigned long fn, struct strat_desc *sd)
 		w[i] = rd_u32(fn + (unsigned long)i * 4);
 
 	for (i = 0; i < 160; i++) {
+		if (i < 32 &&
+		    ((w[i] & 0xFFFFFFE0u) == 0xAA0103E0u || /* mov xN, x1 */
+		     (w[i] & 0xFE00001Fu) == 0xB4000001u || /* cbz/cbnz x1, ... */
+		     (w[i] & 0xFFFFFC1Fu) == 0xF100003Fu))  /* cmp x1, #0 */
+			uses_x1 = true;
+
 		if ((w[i] & 0xFFFFFFE0u) == 0xAA0003E0u) {
 			u32 rd = w[i] & 0x1Fu;
 
@@ -255,6 +261,8 @@ static bool scan_strategy_get_data(unsigned long fn, struct strat_desc *sd)
 	sd->rows_off = rows_off;
 	sd->last_temp_off = temp_off;
 	sd->cur_lvl_off = lvl_off;
+	if (uses_x1_out)
+		*uses_x1_out = uses_x1;
 	return true;
 }
 
@@ -285,12 +293,56 @@ static bool scan_puc_get_data(unsigned long fn)
 	return has_stride && has_tbl;
 }
 
-static int resolve_strategy_get_data(const char *anchor_sym, struct strat_desc *sd, bool is_puc)
+static unsigned long lookup_sym_addr(const char * const *cands, int n)
+{
+	int i;
+
+	for (i = 0; i < n; i++) {
+		struct kprobe kp = { .symbol_name = cands[i] };
+
+		if (register_kprobe(&kp) == 0) {
+			unsigned long addr = (unsigned long)kp.addr;
+
+			unregister_kprobe(&kp);
+			if (kaddr_valid(addr) && !(addr & 3))
+				return addr;
+		}
+	}
+	return 0;
+}
+
+static int resolve_strategy_get_data(const char *anchor_sym, const char * const *direct_syms,
+				     int n_direct, struct strat_desc *sd, bool is_puc)
 {
 	struct kprobe anchor = { .symbol_name = anchor_sym };
 	unsigned long reg_fn, desc;
+	unsigned long best_cand = 0;
+	int best_off = -1;
+	bool best_x1 = false;
+	struct strat_desc best_sd = *sd;
 	int off;
 
+	/* 优先按真实符号名直连，零反汇编误差（跨 5.15/6.1/6.6/6.12 通用） */
+	if (direct_syms && n_direct > 0) {
+		unsigned long direct = lookup_sym_addr(direct_syms, n_direct);
+
+		if (direct) {
+			struct strat_desc tmp = *sd;
+			bool x1 = false;
+
+			if (is_puc ? scan_puc_get_data(direct)
+				   : scan_strategy_get_data(direct, &tmp, &x1)) {
+				*sd = tmp;
+				sd->gd_addr = direct;
+				pr_info("svooc_tune: %s direct get_data=%px (rows=%#x t=%#x lvl=%#x x1=%d)\n",
+					anchor_sym, (void *)direct,
+					sd->rows_off, sd->last_temp_off, sd->cur_lvl_off, x1 ? 1 : 0);
+				return 0;
+			}
+		}
+	}
+
+	/* 无符号机型兜底：解析 desc 结构体，扫完全部槽位并优先选使用 x1 (双参数) 的后位槽 */
 	if (register_kprobe(&anchor))
 		return -ENOENT;
 	reg_fn = (unsigned long)anchor.addr;
@@ -305,16 +357,33 @@ static int resolve_strategy_get_data(const char *anchor_sym, struct strat_desc *
 
 	for (off = 0x10; off <= 0x70; off += 8) {
 		unsigned long cand = rd_u64(desc + (unsigned long)off);
+		struct strat_desc tmp = *sd;
+		bool x1 = false;
 
 		if (!kaddr_valid(cand) || (cand & 3))
 			continue;
-		if (is_puc ? scan_puc_get_data(cand) : scan_strategy_get_data(cand, sd)) {
-			sd->gd_addr = cand;
-			pr_info("svooc_tune: %s get_data=%px (desc+%#x rows=%#x t=%#x lvl=%#x)\n",
-				anchor_sym, (void *)cand, off,
-				sd->rows_off, sd->last_temp_off, sd->cur_lvl_off);
-			return 0;
+		if (is_puc) {
+			if (scan_puc_get_data(cand)) {
+				best_cand = cand;
+				best_off = off;
+			}
+		} else if (scan_strategy_get_data(cand, &tmp, &x1)) {
+			if (x1 || !best_x1) {
+				best_cand = cand;
+				best_off = off;
+				best_x1 = x1;
+				best_sd = tmp;
+			}
 		}
+	}
+
+	if (best_cand) {
+		*sd = best_sd;
+		sd->gd_addr = best_cand;
+		pr_info("svooc_tune: %s get_data=%px (desc+%#x rows=%#x t=%#x lvl=%#x x1=%d)\n",
+			anchor_sym, (void *)best_cand, best_off,
+			sd->rows_off, sd->last_temp_off, sd->cur_lvl_off, best_x1 ? 1 : 0);
+		return 0;
 	}
 	return -ENOENT;
 }
@@ -618,8 +687,6 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 			next.steps[i].level = clamp(next.steps[i].level,
 						    g_cgcl.bounds.min_level,
 						    g_cgcl.bounds.max_level);
-		if (next.max_safe_temp > g_cgcl.bounds.safe_temp_max)
-			next.max_safe_temp = g_cgcl.bounds.safe_temp_max;
 	}
 	g_active_cfg = next;
 	sm_cur_idx = -1;
@@ -753,7 +820,6 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 
 	if (shell_temp < -400 || shell_temp > 750 ||
 	    shell_temp >= g_active_cfg.max_safe_temp ||
-	    shell_temp >= sd->bounds.safe_temp_max ||
 	    btemp >= g_active_cfg.batt_max_temp) {
 		sm_cur_idx = -1;
 		tune_unlock(flags);
@@ -1254,17 +1320,39 @@ static bool register_vote_kprobe(void)
 
 static int __init svooc_tune_init(void)
 {
+	static const char * const cgcl_syms[] = {
+		"oplus_chg_v2:cgcl_strategy_get_data",
+		"oplus_chg:cgcl_strategy_get_data",
+		"cgcl_strategy_get_data",
+	};
+	static const char * const puc2_syms[] = {
+		"oplus_chg_v2:puc2_strategy_get_data",
+		"oplus_chg:puc2_strategy_get_data",
+		"puc2_strategy_get_data",
+	};
+	static const char * const puc_syms[] = {
+		"oplus_chg_v2:puc_strategy_get_data",
+		"oplus_chg:puc_strategy_get_data",
+		"puc_strategy_get_data",
+	};
+
 	INIT_DELAYED_WORK(&psy_poll_dw, psy_poll_fn);
 
-	if (resolve_strategy_get_data("cgcl_strategy_register", &g_cgcl, false) == 0 &&
+	if (resolve_strategy_get_data("cgcl_strategy_register",
+				      cgcl_syms, ARRAY_SIZE(cgcl_syms),
+				      &g_cgcl, false) == 0 &&
 	    g_cgcl.gd_addr) {
 		cgcl_krp.kp.addr = (kprobe_opcode_t *)g_cgcl.gd_addr;
 		if (register_kretprobe(&cgcl_krp) == 0)
 			kp_ok = true;
 	}
 
-	if ((resolve_strategy_get_data("puc2_strategy_register", &g_puc, true) == 0 ||
-	     resolve_strategy_get_data("puc_strategy_register", &g_puc, true) == 0) &&
+	if ((resolve_strategy_get_data("puc2_strategy_register",
+				       puc2_syms, ARRAY_SIZE(puc2_syms),
+				       &g_puc, true) == 0 ||
+	     resolve_strategy_get_data("puc_strategy_register",
+				       puc_syms, ARRAY_SIZE(puc_syms),
+				       &g_puc, true) == 0) &&
 	    g_puc.gd_addr) {
 		puc_krp.kp.addr = (kprobe_opcode_t *)g_puc.gd_addr;
 		if (register_kretprobe(&puc_krp) == 0)
