@@ -2167,7 +2167,7 @@ html[data-theme="dark"] .mode-slider {
   <div id="paneThresholds" class="tab-pane active">
     <div class="md-card" style="padding:14px 16px">
       <div class="card-hdr" style="margin-bottom:10px;gap:8px">
-        <span class="card-title">全局温控温度偏移</span>
+        <span class="card-title">全局温控与 HAL 偏移</span>
         <div class="md-seg-switch" title="仅切换温控阈值的自定义/原厂配置">
           <button class="md-seg-opt active" id="thrBtnSrcCurrent" onclick="reloadSectionSource('thresholds', 'current')">
             <span class="seg-dot"></span>
@@ -2180,9 +2180,9 @@ html[data-theme="dark"] .mode-slider {
         </div>
       </div>
 
-      <div class="slider-box" style="margin-bottom:0">
+      <div class="slider-box" style="margin-bottom:10px">
         <div class="slider-top" style="gap:8px">
-          <span style="font-size:12px;color:var(--md-on-surface-variant)">相对原厂基准偏移</span>
+          <span style="font-size:12px;color:var(--md-on-surface-variant)">温度阈值偏移</span>
           <span class="slider-val-lbl" id="offsetValLabel">0°C (默认)</span>
         </div>
         <input type="range" id="offsetSlider" class="md-slider" min="-20" max="20" step="1" value="0" oninput="onOffsetSliderChange(this.value, false)">
@@ -2192,6 +2192,24 @@ html[data-theme="dark"] .mode-slider {
           <span>0°C 默认</span>
           <span>+10°C</span>
           <span>+20°C</span>
+        </div>
+      </div>
+
+      <div class="slider-box" style="margin-bottom:0">
+        <div class="slider-top" style="gap:8px">
+          <span style="font-size:12px;color:var(--md-on-surface-variant)" title="平移 NONE~CRITICAL 对应档位，锁定 EMERGENCY / SHUTDOWN 过热关机红线">HAL 映射偏移 (锁过热关机)</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            <span class="badge-tonal" id="halOffsetPreview" style="font-size:10.5px;padding:1px 7px">L5·M7·S11</span>
+            <span class="slider-val-lbl" id="halOffsetValLabel">0档 (默认)</span>
+          </div>
+        </div>
+        <input type="range" id="halOffsetSlider" class="md-slider" min="-6" max="6" step="1" value="0" oninput="onHalOffsetSliderChange(this.value)">
+        <div class="slider-ticks">
+          <span>-3档</span>
+          <span>-2档</span>
+          <span>0档 默认</span>
+          <span>+3档</span>
+          <span>+6档</span>
         </div>
       </div>
     </div>
@@ -3932,6 +3950,78 @@ function syncOffsetSliderDisplay() {
   } else {
     lbl.textContent = `约 ${signStr} (含自定义微调)`;
   }
+  syncHalOffsetSliderDisplay();
+}
+
+function getFactoryHalTrip() {
+  const fh = factoryCfg?.thermal_hal_status_trip?.thermal_status;
+  return (Array.isArray(fh) && fh.length >= 7) ? fh : FACTORY_HAL;
+}
+
+function syncHalOffsetSliderDisplay() {
+  const slider = $('halOffsetSlider');
+  const lbl = $('halOffsetValLabel');
+  const prev = $('halOffsetPreview');
+  if (!slider || !lbl || !cfg) return;
+  ensureHalStatusTrip();
+  const cur = cfg.thermal_hal_status_trip.thermal_status || [];
+  const fh = getFactoryHalTrip();
+  if (cur.length < 5) return;
+
+  if (prev) prev.textContent = `L${cur[1]}·M${cur[2]}·S${cur[3]}`;
+
+  /* 以 LIGHT / MODERATE / SEVERE (索引 1..3) 相对原厂基准的平均偏移作为滑条回显 */
+  let sumDiff = 0;
+  let uniform = true;
+  const d0 = cur[1] - fh[1];
+  for (let i = 1; i <= 3; i++) {
+    const d = cur[i] - fh[i];
+    sumDiff += d;
+    if (d !== d0) uniform = false;
+  }
+  const avgDiff = Math.round(sumDiff / 3);
+  const clamped = Math.max(-3, Math.min(6, avgDiff));
+  slider.value = String(clamped <= 0 ? clamped * 2 : clamped);
+
+  const signStr = avgDiff > 0 ? `+${avgDiff}档` : `${avgDiff}档`;
+  if (uniform && cur[0] - fh[0] === d0 && cur[4] - fh[4] === d0) {
+    lbl.textContent = avgDiff === 0 ? '0档 (默认)' : `${signStr}`;
+  } else {
+    lbl.textContent = `约 ${signStr}`;
+  }
+}
+
+function onHalOffsetSliderChange(rawVal) {
+  if (!cfg || !cfg.thermal_status_model) return;
+  ensureHalStatusTrip();
+  const rawPos = parseInt(rawVal, 10) || 0;
+  /* 防呆非对称映射：左半 -6..0 映射 -3..0 档，右半 0..+6 映射 0..+6 档 */
+  const offset = rawPos <= 0 ? Math.round(rawPos / 2) : rawPos;
+  const fh = getFactoryHalTrip();
+  const st = cfg.thermal_status_model.thermal_status || [];
+  const minLvl = st.length ? Math.min(...st) : 0;
+  const maxLvl = st.length ? Math.max(...st) : 20;
+
+  /* 锁定 EMERGENCY(5) 与 SHUTDOWN(6) 不随滑条后移，守住过热关机红线 */
+  const lockedEmerg = fh[5] !== undefined ? fh[5] : 15;
+  const lockedShut = fh[6] !== undefined ? fh[6] : 20;
+  const safeCeil = Math.min(maxLvl, lockedEmerg - 1);
+
+  const next = [...fh];
+  for (let i = 0; i <= 4; i++) {
+    let v = fh[i] + offset;
+    if (v < minLvl) v = minLvl;
+    if (v > safeCeil) v = safeCeil;
+    if (i > 0 && v < next[i - 1]) v = next[i - 1];
+    next[i] = v;
+  }
+  next[5] = lockedEmerg;
+  next[6] = lockedShut;
+
+  cfg.thermal_hal_status_trip.thermal_status = next;
+  dirty = true;
+  renderThresholdsTable();
+  validateConfig();
 }
 
 function onOffsetSliderChange(rawOffset, showToast = false) {
