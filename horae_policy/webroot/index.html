@@ -6605,7 +6605,7 @@ async function sysRefreshCpulimit() {
     const sub = $('sysCpulimitSub');
     if (sw) sw.checked = disabled;
     if (badge) {
-      badge.textContent = disabled ? '已禁用限频' : '原厂已开启';
+      badge.textContent = disabled ? '已禁用' : '未禁用';
       badge.style.backgroundColor = disabled ? 'var(--chg-warn-bg)' : 'var(--md-surface-container-highest)';
       badge.style.color = disabled ? 'var(--chg-warn)' : 'var(--md-on-surface-variant)';
     }
