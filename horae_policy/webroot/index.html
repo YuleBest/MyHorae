@@ -1810,6 +1810,9 @@ html[data-theme="dark"] .mode-slider {
   height: 30px !important;
 }
 .md-switch-track {
+  width: 50px !important;
+  height: 30px !important;
+  box-sizing: border-box !important;
   border-radius: var(--r-pill) !important;
   background: var(--track) !important;
   border: 1px solid var(--hairline) !important;
@@ -1820,6 +1823,8 @@ html[data-theme="dark"] .mode-slider {
   height: 24px !important;
   top: 2px !important;
   left: 2px !important;
+  right: auto !important;
+  transform: translateX(0) !important;
   border-radius: 50% !important;
   background: #ffffff !important;
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.22) !important;
@@ -1830,6 +1835,8 @@ html[data-theme="dark"] .mode-slider {
   border-color: transparent !important;
 }
 .md-switch input:checked + .md-switch-track .md-switch-thumb {
+  left: 2px !important;
+  right: auto !important;
   transform: translateX(20px) !important;
   background: #ffffff !important;
 }
