@@ -55,8 +55,10 @@ if [ -x "$MODPATH/tools/horae_crypt" ]; then
     echo "[horae_policy] 加密自检: $RESULT" >> /data/adb/horae_policy/install.log
 fi
 
-# 4. 初始化充电温控自定义表到 /data/oplus_lib/
+# 4. 初始化充电温控自定义表到 /data/oplus_lib/（并记录资源所有权，卸载仅清理本模块创建的文件）
 mkdir -p /data/oplus_lib 2>/dev/null
+OWN_LIST="/data/adb/horae_policy/ownership.list"
+touch "$OWN_LIST" 2>/dev/null
 for _chg_name in charging_thermal_config_default.txt charging_hyper_mode_config.txt; do
     if [ ! -f "/data/oplus_lib/$_chg_name" ]; then
         _chg_src=""
@@ -75,6 +77,7 @@ for _chg_name in charging_thermal_config_default.txt charging_hyper_mode_config.
             cp -f "$_chg_src" "/data/oplus_lib/$_chg_name"
             chmod 0644 "/data/oplus_lib/$_chg_name"
             chcon u:object_r:oplus_lib_file:s0 "/data/oplus_lib/$_chg_name" 2>/dev/null
+            grep -qxF "/data/oplus_lib/$_chg_name" "$OWN_LIST" 2>/dev/null || echo "/data/oplus_lib/$_chg_name" >> "$OWN_LIST"
         fi
     fi
 done

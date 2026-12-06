@@ -8,14 +8,22 @@
 OVL="/data/oplus_lib/horae.conf"
 WORK="/data/adb/horae_policy"
 
-# 1. 移除自定义覆盖层，使 horae、charger HAL 与 MTK thermal_core 自动回退读取原厂配置
+# 1. 移除本模块创建的覆盖层（按 ownership.list 保护安装前已存在的用户文件）
 chattr -i "$OVL" 2>/dev/null
 chmod 0644 "$OVL" 2>/dev/null
 rm -f "$OVL" \
-      /data/oplus_lib/charging_thermal_config_default.txt \
-      /data/oplus_lib/charging_hyper_mode_config.txt \
       /data/oplus_lib/chg_inject \
       /data/oplus_lib/libchg_hook.so 2>/dev/null
+if [ -f "$WORK/ownership.list" ]; then
+    while IFS= read -r _owned || [ -n "$_owned" ]; do
+        case "$_owned" in
+            /data/oplus_lib/charging_*.txt) rm -f "$_owned" 2>/dev/null ;;
+        esac
+    done < "$WORK/ownership.list"
+else
+    rm -f /data/oplus_lib/charging_thermal_config_default.txt \
+          /data/oplus_lib/charging_hyper_mode_config.txt 2>/dev/null
+fi
 rm -rf /data/vendor/thermal/custom 2>/dev/null
 
 # 2. 清理模块工作目录与备份文件

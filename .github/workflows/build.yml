@@ -268,6 +268,41 @@ jobs:
           PYEOF
           ls -la stage_mod/ stage_mod/tools/ko/
 
+      - name: Static checks & package validation
+        run: |
+          set -euo pipefail
+          echo "=== 1. Shell syntax check (sh -n) ==="
+          for s in stage_mod/customize.sh stage_mod/service.sh stage_mod/uninstall.sh stage_mod/webroot/*.sh; do
+            echo "Checking $s"
+            sh -n "$s"
+          done
+          echo "=== 2. Forbid shell sourcing of svooc_tune.conf ==="
+          if grep -nE '^[[:space:]]*(\.|source)[[:space:]].*SVOOC_CONF' stage_mod/webroot/chg_ctl.sh; then
+            echo "ERROR: chg_ctl.sh must not source SVOOC_CONF!" >&2
+            exit 1
+          fi
+          echo "=== 3. Verify required binaries & no leaked C source ==="
+          for req in stage_mod/tools/horae_crypt stage_mod/tools/chg_inject stage_mod/tools/libchg_hook.so stage_mod/webroot/index.html; do
+            [ -s "$req" ] || { echo "ERROR: missing $req" >&2; exit 1; }
+          done
+          if find stage_mod -name '*.c' | grep -q .; then
+            echo "ERROR: C source file leaked into stage_mod!" >&2
+            exit 1
+          fi
+          echo "=== 4. Verify all .ko are valid AArch64 ELF ==="
+          KO_COUNT=0
+          for ko in stage_mod/tools/ko/*/svooc_tune.ko; do
+            [ -f "$ko" ] || continue
+            readelf -h "$ko" | grep -q 'AArch64' || { echo "ERROR: $ko is not AArch64 ELF" >&2; exit 1; }
+            KO_COUNT=$((KO_COUNT + 1))
+          done
+          echo "Verified $KO_COUNT AArch64 .ko modules"
+          [ "$KO_COUNT" -ge 8 ] || { echo "ERROR: expected >= 8 .ko modules, got $KO_COUNT" >&2; exit 1; }
+          echo "=== 5. Verify module.prop fields ==="
+          grep -q '^version=' stage_mod/module.prop
+          grep -q '^versionCode=' stage_mod/module.prop
+          grep -q '^updateJson=' stage_mod/module.prop
+
       - name: Upload flashable KernelSU/Magisk module zip
         uses: actions/upload-artifact@v4
         with:

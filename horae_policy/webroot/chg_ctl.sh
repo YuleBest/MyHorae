@@ -49,6 +49,38 @@ svooc_insmod_auto() {
     return 1
 }
 
+# 安全纯数据解析 svooc_tune.conf（绝不 source / eval，仅白名单键与格式校验）
+load_svooc_conf() {
+    [ -f "$SVOOC_CONF" ] || return 0
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        _line=$(printf '%s' "$_line" | tr -d '\r')
+        case "$_line" in
+            ""|\#*) continue ;;
+            *=*) ;;
+            *) continue ;;
+        esac
+        _k="${_line%%=*}"
+        _v="${_line#*=}"
+        case "$_v" in
+            \"*\") _v="${_v#\"}"; _v="${_v%\"}" ;;
+            \'*\') _v="${_v#\'}"; _v="${_v%\'}" ;;
+        esac
+        case "$_k" in
+            ENABLE)        case "$_v" in 0|1) ENABLE="$_v" ;; esac ;;
+            BYPASS_LED)    case "$_v" in 0|1) BYPASS_LED="$_v" ;; esac ;;
+            BYPASS_SMART)  case "$_v" in 0|1) BYPASS_SMART="$_v" ;; esac ;;
+            CFG_STEPS)     case "$_v" in ""|*[!0-9:,]*) ;; *) CFG_STEPS="$_v" ;; esac ;;
+            PROBE_HOLD_S)  case "$_v" in ""|*[!0-9]*) ;; *) PROBE_HOLD_S="$_v" ;; esac ;;
+            HYST_TEMP)     case "$_v" in ""|*[!0-9]*) ;; *) HYST_TEMP="$_v" ;; esac ;;
+            MAX_SLOPE)     case "$_v" in ""|*[!0-9]*) ;; *) MAX_SLOPE="$_v" ;; esac ;;
+            MAX_SAFE_TEMP) case "$_v" in ""|*[!0-9]*) ;; *) MAX_SAFE_TEMP="$_v" ;; esac ;;
+            BATT_MAX_TEMP) case "$_v" in ""|*[!0-9]*) ;; *) BATT_MAX_TEMP="$_v" ;; esac ;;
+            STOP_SOC)      case "$_v" in ""|*[!0-9]*) ;; *) STOP_SOC="$_v" ;; esac ;;
+            AP_MAX_TEMP)   case "$_v" in ""|*[!0-9]*) ;; *) AP_MAX_TEMP="$_v" ;; esac ;;
+        esac
+    done < "$SVOOC_CONF"
+}
+
 sanitize_name() {
     case "$1" in
         ""|*/*|*..*) return 1 ;;
@@ -345,7 +377,7 @@ status)
     VP_VOTES=""
     CP_IBUS=""
     if [ "${VOOC_ING:-0}" = "1" ]; then
-        eval "$(dmesg 2>/dev/null | awk '
+        eval "$(dmesg 2>/dev/null | tail -n 300 | awk '
             /oplus_voocphy_set_fastchg_current:max_curr/ {
                 m=a=t=f=-1
                 if (match($0, /max_curr\[[0-9-]+\]/))  m=substr($0,RSTART+9,RLENGTH-10)
@@ -423,7 +455,7 @@ status)
     SV_SMART="1"
     [ -f "$SVOOC_KO" ] && SV_KO="true"
     if [ -f "$SVOOC_CONF" ]; then
-        . "$SVOOC_CONF" 2>/dev/null
+        load_svooc_conf
         SV_EN="${ENABLE:-1}"
         SV_STEPS="${CFG_STEPS:-$SV_STEPS}"
         SV_HOLD="${PROBE_HOLD_S:-$SV_HOLD}"
@@ -771,7 +803,7 @@ svooc_tune_reload)
     BYPASS_LED=0
     BYPASS_SMART=1
     if [ -f "$SVOOC_CONF" ]; then
-        . "$SVOOC_CONF" 2>/dev/null
+        load_svooc_conf
     else
         cat > "$SVOOC_CONF" <<'EOF'
 ENABLE=0
