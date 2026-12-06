@@ -92,15 +92,15 @@ jobs:
           if [ ! -f "$KSRC/Makefile" ] && [ -f "$KSRC/common/Makefile" ]; then
             KSRC="$KSRC/common"
           fi
-          # 1) 若 OnePlusOSS 开源包精简掉了 scripts/（如 sm8850 6.12 缺 fixdep.c），从对应 AOSP GKI common 补齐缺失脚本
-          if [ ! -f "$KSRC/scripts/basic/fixdep.c" ]; then
+          # 1) 若 OnePlusOSS 开源仓仅为增量/精简包（如 sm8850 6.12 仅有 32 个覆盖文件、缺 Kconfig/scripts），
+          #    则以对应 AOSP GKI common 为基底，将 OnePlusOSS 文件覆盖上去合并成完整内核树
+          if [ ! -f "$KSRC/Kconfig" ] || [ ! -f "$KSRC/scripts/basic/fixdep.c" ]; then
             GKI_BR="${{ matrix.ci_branch }}"
             GKI_BR="${GKI_BR#aosp_kernel-common-}"
-            echo "scripts/basic/fixdep.c missing in OnePlusOSS repo, overlaying missing scripts from AOSP $GKI_BR"
-            git clone --depth=1 --filter=blob:none --sparse -b "$GKI_BR" https://android.googlesource.com/kernel/common kernel_tree/gki_scripts
-            git -C kernel_tree/gki_scripts sparse-checkout set scripts
-            mkdir -p "$KSRC/scripts"
-            cp -rn kernel_tree/gki_scripts/scripts/. "$KSRC/scripts/"
+            echo "OnePlusOSS repo is partial/overlay (missing Kconfig or fixdep.c), layering onto AOSP $GKI_BR"
+            git clone --depth=1 -b "$GKI_BR" https://android.googlesource.com/kernel/common kernel_tree/gki_base
+            tar -C "$KSRC" --exclude='.git' -cf - . | tar -C kernel_tree/gki_base -xf -
+            KSRC="${{ github.workspace }}/kernel_tree/gki_base"
           fi
           # 2) 清理 OnePlusOSS Kconfig 中指向未开源 out-of-tree 目录（如 kernel/oplus_cpu/*/Kconfig）的断链 source
           python3 - "$KSRC" <<'PYEOF'
