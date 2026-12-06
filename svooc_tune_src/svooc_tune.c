@@ -1084,6 +1084,8 @@ static bool is_curr_votable(const char *vname)
 	       strcmp(vname, "WIRED_ICL") == 0;
 }
 
+static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
+
 static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 {
 	unsigned long votable_ptr = (unsigned long)regs->regs[0];
@@ -1092,8 +1094,8 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	bool smart_chg = READ_ONCE(bypass_smart_chg);
 	char vname[28];
 	char cname[28];
-	int soc, btemp, stop_s, batt_max;
-	bool is_vooc_allow;
+	int soc, btemp, stemp, stop_s, batt_max, safe_max;
+	bool is_vooc_allow, is_cool_down;
 
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !kaddr_valid(client_ptr))
 		return 0;
@@ -1111,7 +1113,8 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 
 	is_vooc_allow = (strcmp(vname, "VOOC_NOT_ALLOW") == 0);
-	if (!is_vooc_allow && !is_curr_votable(vname))
+	is_cool_down = (strcmp(vname, "COOL_DOWN") == 0);
+	if (!is_vooc_allow && !is_cool_down && !is_curr_votable(vname))
 		return 0;
 
 	if (rd_str(cname, (const void *)client_ptr, sizeof(cname)) != 0)
@@ -1121,6 +1124,16 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 		if (strcmp(cname, "WARM_SOC_VOTER") == 0 ||
 		    strcmp(cname, "WARM_VOL_VOTER") == 0)
 			regs->regs[2] = 0;
+		return 0;
+	}
+
+	if (is_cool_down) {
+		if (led_on && strcmp(cname, "USER_VOTER") == 0) {
+			stemp = atomic_read(&g_cached_shell_temp);
+			safe_max = READ_ONCE(g_active_cfg.max_safe_temp);
+			if (stemp < safe_max)
+				regs->regs[2] = 0;
+		}
 		return 0;
 	}
 
@@ -1140,10 +1153,13 @@ static int shell_temp_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	int t, soc, btemp, stop_s, batt_max, safe_max;
 
+	t = (int)regs_return_value(regs);
+	if (t > 0 && t <= 800)
+		atomic_set(&g_cached_shell_temp, t);
+
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
 		return 0;
 
-	t = (int)regs_return_value(regs);
 	/* oplus_chglib_get_shell_temp 返回 0.1°C（如 433 = 43.3°C）；异常值/低温直接放行 */
 	if (t <= 380 || t > 800)
 		return 0;

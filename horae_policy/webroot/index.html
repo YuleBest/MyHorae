@@ -2296,7 +2296,7 @@ html[data-theme="dark"] .mode-slider {
           <div style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:2px">单进程无挂载注入 · /data/oplus_lib/</div>
         </div>
         <label class="md-switch" title="切换后点击右下角「部署」生效（开启=注入自定义曲线，关闭=重启充电服务且不注入）">
-          <input type="checkbox" id="chgEnableSwitch" onchange="chgMarkPending()">
+          <input type="checkbox" id="chgEnableSwitch" onchange="onChgEnableToggle(this)">
           <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
         </label>
       </div>
@@ -2405,8 +2405,8 @@ html[data-theme="dark"] .mode-slider {
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;padding:6px 8px;border-radius:10px;background:var(--md-surface-container-low)">
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">
-            <span style="font-size:12px">忽略亮屏限流 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(拦截 LED_ON_VOTER)</span></span>
-            <input type="checkbox" id="svBypassLedSwitch" onchange="chgMarkPending()" style="accent-color:var(--md-primary);width:16px;height:16px">
+            <span style="font-size:12px">忽略亮屏与上层限流 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(拦截 LED_ON + COOL_DOWN，将旁路自定义曲线)</span></span>
+            <input type="checkbox" id="svBypassLedSwitch" onchange="onSvBypassLedToggle(this)" style="accent-color:var(--md-primary);width:16px;height:16px">
           </label>
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">
             <span style="font-size:12px">忽略智能/夜间慢充 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(拦截 BCC / SLOW_CHG_VOTER)</span></span>
@@ -6017,6 +6017,30 @@ function chgMarkPending() {
   _svTuneUserEditing = true;
   const fab = $('mainFab');
   if (fab) fab.classList.add('is-dirty');
+}
+
+function onSvBypassLedToggle(el) {
+  chgMarkPending();
+  if (el && el.checked) {
+    const chgSw = $('chgEnableSwitch');
+    if (chgSw && chgSw.checked) {
+      chgSw.checked = false;
+      toast('已自动关闭自定义曲线：绕过上层 COOL_DOWN 会旁路 .txt 曲线，由壳温/电芯红线接管（点「部署」生效）', 4200);
+    } else {
+      toast('开启后将绕过上层 COOL_DOWN，.txt 曲线不再生效（点「部署」生效）', 3600);
+    }
+  }
+}
+
+function onChgEnableToggle(el) {
+  chgMarkPending();
+  if (el && el.checked) {
+    const ledSw = $('svBypassLedSwitch');
+    if (ledSw && ledSw.checked) {
+      ledSw.checked = false;
+      toast('已自动关闭「忽略亮屏与上层限流」：使自定义 .txt 充电曲线生效（点「部署」生效）', 3800);
+    }
+  }
 }
 
 async function sysRefreshCpulimit() {
