@@ -572,8 +572,8 @@ details.sys-fold .sys-fold-body {
 /* ==================== 动态温控档位列表 ==================== */
 .lvl-toolbar {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
   margin-bottom: 10px;
 }
 .lvl-hdr {
@@ -2075,17 +2075,20 @@ html[data-theme="dark"] .mode-slider {
   <!-- 顶部当前运行状态栏 -->
   <div class="md-card" id="horaeStatusCard" style="padding:14px 16px">
     <div class="card-hdr" style="margin-bottom:10px;gap:8px">
-      <div style="min-width:0">
-        <div class="card-title" style="font-size:15.5px;display:flex;align-items:center;gap:6px">
-          <span>当前运行状态</span>
+      <div style="min-width:0;flex:1">
+        <div class="card-title" style="font-size:15.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <span>Horae 温控状态</span>
           <span class="badge-tonal" id="dOvlBadge" style="font-size:10px;padding:1px 7px">检测中</span>
         </div>
-        <div id="dMeta" style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">同步系统信息中...</div>
+        <div id="dMeta" style="font-size:11px;color:var(--md-on-surface-variant);margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">同步系统信息中...</div>
       </div>
-      <label class="md-switch" title="开启/关闭 Horae 自定义温控覆盖（温控阈值与壳温拟合共用）">
-        <input type="checkbox" id="horaeEnableSwitch" onchange="toggleHoraeEnable(this.checked)">
-        <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
-      </label>
+      <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
+        <span class="text-btn" style="font-size:12px" onclick="refreshTelemetry()">刷新</span>
+        <label class="md-switch" title="开启/关闭 Horae 自定义温控覆盖（温控阈值与壳温拟合共用）">
+          <input type="checkbox" id="horaeEnableSwitch" onchange="toggleHoraeEnable(this.checked)">
+          <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+        </label>
+      </div>
     </div>
     <div class="telemetry-grid">
       <div class="tele-cell">
@@ -2101,16 +2104,16 @@ html[data-theme="dark"] .mode-slider {
         <div class="tele-val" id="dSvc">--</div>
       </div>
     </div>
-    <div class="tele-footer">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;font-size:11px;color:var(--md-on-surface-variant)">
       <span id="validationStatus">校验就绪</span>
-      <span class="text-btn" onclick="refreshTelemetry()">刷新状态</span>
+      <span style="opacity:0.75">阈值与拟合共用总开关</span>
     </div>
   </div>
 
   <!-- ==================== 分区 1: 动态温控档位阈值 + 上报 + HAL 映射 ==================== -->
   <div id="paneThresholds" class="tab-pane active">
-    <div class="md-card">
-      <div class="card-hdr" style="gap:8px">
+    <div class="md-card" style="padding:14px 16px">
+      <div class="card-hdr" style="margin-bottom:10px;gap:8px">
         <span class="card-title">全局温控温度偏移</span>
         <div class="md-seg-switch" title="仅切换温控阈值的自定义/原厂配置">
           <button class="md-seg-opt active" id="thrBtnSrcCurrent" onclick="reloadSectionSource('thresholds', 'current')">
@@ -2125,8 +2128,8 @@ html[data-theme="dark"] .mode-slider {
       </div>
 
       <div class="slider-box" style="margin-bottom:0">
-        <div class="slider-top">
-          <span style="font-size:12.5px;color:var(--md-on-surface-variant)">左右拖动滑条调整相对原厂基准的偏移量</span>
+        <div class="slider-top" style="gap:8px">
+          <span style="font-size:12px;color:var(--md-on-surface-variant)">相对原厂基准偏移</span>
           <span class="slider-val-lbl" id="offsetValLabel">0°C (默认)</span>
         </div>
         <input type="range" id="offsetSlider" class="md-slider" min="-20" max="20" step="1" value="0" oninput="onOffsetSliderChange(this.value, false)">
@@ -2140,32 +2143,41 @@ html[data-theme="dark"] .mode-slider {
       </div>
     </div>
 
-    <div class="md-card">
-      <div class="card-hdr">
-        <span class="card-title">档位阈值与映射矩阵</span>
-        <span class="badge-tonal" id="lvlCountBadge">共 -- 档</span>
+    <div class="md-card" style="padding:14px 16px">
+      <div class="card-hdr" style="margin-bottom:10px;gap:8px">
+        <div class="ctrl-meta">
+          <div class="card-title">档位阈值与映射矩阵</div>
+          <div class="ctrl-sub">生效上报：<b id="activeReportSummary">0, 3, 6</b> · 点「⋮」可增删与设 HAL</div>
+        </div>
+        <span class="badge-tonal" id="lvlCountBadge" style="flex-shrink:0">共 -- 档</span>
       </div>
+
       <div class="lvl-toolbar">
         <button class="sm tonal-primary" onclick="addLevelAtStart()">+ 首部加档</button>
         <button class="sm tonal-primary" onclick="addLevelAtEnd()">+ 尾部加档</button>
         <button class="sm" onclick="removeLastLevel()">- 删减末档</button>
         <button class="sm" onclick="resetReportAndHal()">重置上报/HAL</button>
       </div>
-      <div class="ctrl-row" style="padding:8px 0;margin-bottom:8px;border-bottom:1px solid var(--md-outline-variant)">
-        <span>降温回落阈值差联动 (DN = UP - 差值)</span>
-        <div style="display:flex;align-items:center;gap:8px">
-          <input type="checkbox" id="chkLockHyst" checked style="width:18px;height:18px;accent-color:var(--md-primary)">
-          <input type="number" id="inHystGap" class="num-input" value="2" min="1" max="10" style="width:46px">
-          <button class="sm" onclick="syncAllHyst()">批量对齐</button>
+
+      <div class="ctrl-row" style="padding:9px 0;margin-bottom:8px;border-bottom:1px solid var(--md-outline-variant)">
+        <div class="ctrl-meta">
+          <div class="ctrl-title">回落差联动</div>
+          <div class="ctrl-sub">DN = UP - 差值 (°C)</div>
+        </div>
+        <div class="ctrl-actions">
+          <label class="md-switch" title="开启后调整 UP 温度自动按差值联动 DN">
+            <input type="checkbox" id="chkLockHyst" checked>
+            <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+          </label>
+          <input type="number" id="inHystGap" class="num-input" value="2" min="1" max="10" style="width:44px">
+          <button class="sm" onclick="syncAllHyst()">对齐</button>
         </div>
       </div>
-      <div class="card-desc" style="margin-bottom:10px">
-        点击左侧 <b>上报/不报</b> 开关系统广播；点击右侧 <b>⋮ 更多</b> 可在该档增删档位、单独设定该档阈值差或设置 Android HAL 严重度限制映射（生效上报：<b id="activeReportSummary">0, 3, 6</b>）。
-      </div>
+
       <div class="lvl-hdr">
         <span>等级与上报</span>
-        <span style="text-align:center">升温触发 UP(°C)</span>
-        <span style="text-align:center">降温回落 DN(°C)</span>
+        <span style="text-align:center">升温 UP(°C)</span>
+        <span style="text-align:center">回落 DN(°C)</span>
         <span style="text-align:right">更多</span>
       </div>
       <div id="lvlList"></div>
@@ -2174,22 +2186,28 @@ html[data-theme="dark"] .mode-slider {
 
   <!-- ==================== 分区 2: 壳温拟合模型精细调校 ==================== -->
   <div id="paneFitting" class="tab-pane">
-    <div class="md-card">
-      <div class="card-hdr" onclick="toggleNtcZones()" style="cursor:pointer;margin-bottom:0;user-select:none">
-        <span class="card-title">NTC 硬件温区</span>
-        <span class="badge-tonal" id="ntcCollapseBadge">展开 ▾</span>
-      </div>
-      <div id="ntcZonesBody" style="display:none;margin-top:12px">
+    <details class="md-card sys-fold">
+      <summary>
+        <div class="ctrl-meta">
+          <div class="card-title" style="font-size:15px">NTC 硬件温区</div>
+          <div class="ctrl-sub">实时查看各部位热敏电阻读数</div>
+        </div>
+        <svg class="fold-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </summary>
+      <div class="sys-fold-body" id="ntcZonesBody">
         <div id="liveZonesBox" class="sensor-grid">
           <span style="color:var(--md-on-surface-variant);font-size:12px">正在读取传感器数据...</span>
         </div>
       </div>
-    </div>
+    </details>
 
-    <div class="md-card">
-      <div class="card-hdr" style="gap:8px">
-        <span class="card-title">壳温拟合模型参数</span>
-        <div class="md-seg-switch" title="仅切换壳温拟合的自定义/原厂配置">
+    <div class="md-card" style="padding:14px 16px">
+      <div class="card-hdr" style="margin-bottom:10px;gap:8px">
+        <div class="ctrl-meta">
+          <div class="card-title">壳温拟合模型参数</div>
+          <div class="ctrl-sub">左拉降低常数偏置（0.001°C），等效降低拟合壳温</div>
+        </div>
+        <div class="md-seg-switch" title="仅切换壳温拟合的自定义/原厂配置" style="flex-shrink:0">
           <button class="md-seg-opt active" id="fitBtnSrcCurrent" onclick="reloadSectionSource('fitting', 'current')">
             <span class="seg-dot"></span>
             <span>自定义</span>
@@ -2200,15 +2218,12 @@ html[data-theme="dark"] .mode-slider {
           </button>
         </div>
       </div>
-      <div class="card-desc">
-        各部位拟合壳温 = Σ(NTC 传感器温度 × 权重系数) + <b>常数偏置 (const_coeff，单位 0.001°C)</b>。向左拉低偏置等效于降低拟合壳温。
-      </div>
 
-      <div class="slider-box" style="margin-bottom:14px">
-        <div class="slider-top" style="gap:8px;flex-wrap:wrap">
-          <span style="font-size:12.5px;color:var(--md-on-surface-variant)">拖动滑条调整全部位拟合偏移</span>
-          <div style="display:flex;align-items:center;gap:6px">
-            <span class="badge-tonal" id="fittingPreviewTemp" style="font-size:11px;padding:2px 8px">预计壳温 -- °C</span>
+      <div class="slider-box" style="margin-bottom:12px">
+        <div class="slider-top" style="gap:8px">
+          <span style="font-size:12px;color:var(--md-on-surface-variant)">全部位拟合偏移</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            <span class="badge-tonal" id="fittingPreviewTemp" style="font-size:11px;padding:2px 8px">预计 -- °C</span>
             <span class="slider-val-lbl" id="fittingOffsetValLabel">0°C (默认)</span>
           </div>
         </div>
