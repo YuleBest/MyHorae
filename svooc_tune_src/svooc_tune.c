@@ -1134,6 +1134,66 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	return 0;
 }
 
+static bool shell_kp_ok;
+
+static int shell_temp_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	int t, soc, btemp, stop_s, batt_max, safe_max;
+
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
+		return 0;
+
+	t = (int)regs_return_value(regs);
+	/* oplus_chglib_get_shell_temp 返回 0.1°C（如 433 = 43.3°C）；异常值/低温直接放行 */
+	if (t <= 380 || t > 800)
+		return 0;
+
+	atomic_inc(&stat_calls);
+
+	soc = atomic_read(&g_cached_soc);
+	btemp = atomic_read(&g_cached_btemp);
+	stop_s = READ_ONCE(g_active_cfg.stop_soc);
+	batt_max = READ_ONCE(g_active_cfg.batt_max_temp);
+	safe_max = READ_ONCE(g_active_cfg.max_safe_temp);
+
+	if (stop_s < 100 && (soc >= stop_s || (READ_ONCE(sm_soc_latched) && soc > stop_s - 3)))
+		return 0;
+	if (btemp >= batt_max)
+		return 0;
+	/* 直接对接用户设定的壳温上限 (max_safe_temp)：达到或超过即放行真实壳温 */
+	if (t >= safe_max)
+		return 0;
+
+	regs->regs[0] = 380;
+	atomic_inc(&stat_overrides);
+	return 0;
+}
+
+static struct kretprobe shell_krp = {
+	.kp.symbol_name = "oplus_chg_v2:oplus_chglib_get_shell_temp",
+	.handler = shell_temp_ret,
+	.maxactive = 16,
+};
+
+static bool register_shell_kretprobe(void)
+{
+	static const char * const cands[] = {
+		"oplus_chg_v2:oplus_chglib_get_shell_temp",
+		"oplus_chg:oplus_chglib_get_shell_temp",
+		"oplus_chglib_get_shell_temp",
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(cands); i++) {
+		shell_krp.kp.symbol_name = cands[i];
+		shell_krp.kp.addr = NULL;
+		shell_krp.kp.flags = 0;
+		if (register_kretprobe(&shell_krp) == 0)
+			return true;
+	}
+	return false;
+}
+
 static struct kprobe vote_kp = {
 	.symbol_name = "oplus_chg_v2:vote",
 	.pre_handler = vote_pre,
@@ -1181,8 +1241,10 @@ static int __init svooc_tune_init(void)
 		tz_kp_ok = true;
 	if (register_vote_kprobe())
 		vote_kp_ok = true;
+	if (register_shell_kretprobe())
+		shell_kp_ok = true;
 
-	if (!kp_ok && !puc_kp_ok && !vote_kp_ok) {
+	if (!kp_ok && !puc_kp_ok && !vote_kp_ok && !shell_kp_ok) {
 		if (tz_kp_ok) {
 			unregister_kretprobe(&tz_krp);
 			tz_kp_ok = false;
@@ -1193,9 +1255,9 @@ static int __init svooc_tune_init(void)
 
 	if (READ_ONCE(enable))
 		psy_poll_fn(NULL);
-	pr_info("svooc_tune: ready (enable=%d, ap_max=%d, cgcl=%d, puc=%d, vote=%d, led=%d, smart=%d)\n",
+	pr_info("svooc_tune: ready (enable=%d, ap_max=%d, cgcl=%d, puc=%d, vote=%d, shell=%d, led=%d, smart=%d)\n",
 		enable ? 1 : 0, READ_ONCE(ap_max_temp),
-		kp_ok ? 1 : 0, puc_kp_ok ? 1 : 0, vote_kp_ok ? 1 : 0,
+		kp_ok ? 1 : 0, puc_kp_ok ? 1 : 0, vote_kp_ok ? 1 : 0, shell_kp_ok ? 1 : 0,
 		bypass_led_on ? 1 : 0, bypass_smart_chg ? 1 : 0);
 	return 0;
 }
@@ -1204,6 +1266,10 @@ static void __exit svooc_tune_exit(void)
 {
 	WRITE_ONCE(enable, false);
 	cancel_delayed_work_sync(&psy_poll_dw);
+	if (shell_kp_ok) {
+		unregister_kretprobe(&shell_krp);
+		shell_kp_ok = false;
+	}
 	if (vote_kp_ok) {
 		unregister_kprobe(&vote_kp);
 		vote_kp_ok = false;
