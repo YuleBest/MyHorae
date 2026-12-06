@@ -1519,7 +1519,7 @@ html[data-theme="dark"] {
   --md-warn-container:             var(--heat-bg);
 }
 
-/* 1. Ambient Mesh Backdrop (required so refracting glass has color to bend) */
+/* 1. Ambient Mesh + Custom Wallpaper Backdrop */
 body {
   position: relative;
   isolation: isolate;
@@ -1530,6 +1530,29 @@ body {
   -moz-osx-font-smoothing: grayscale;
   padding: 0 0 112px;
 }
+#lgWallpaperLayer {
+  position: fixed;
+  inset: -24px;
+  z-index: -3;
+  pointer-events: none;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: 0;
+  transform: scale(1.04);
+  transition: opacity 0.35s var(--ease-out-quart), filter 0.2s;
+}
+body.has-wallpaper #lgWallpaperLayer {
+  opacity: 1;
+}
+#lgWallpaperScrim {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background: transparent;
+  transition: background-color 0.2s;
+}
 body::before {
   content: "";
   position: fixed;
@@ -1537,11 +1560,15 @@ body::before {
   z-index: -1;
   pointer-events: none;
   background:
-    radial-gradient(38rem 30rem at 38% 28%, var(--glass-mesh-violet), transparent 62%),
-    radial-gradient(32rem 28rem at 68% 48%, var(--glass-mesh-pink), transparent 64%),
-    radial-gradient(36rem 32rem at 46% 72%, var(--glass-mesh-cyan), transparent 64%),
-    radial-gradient(56rem 36rem at 10% -8%, var(--glass-mesh-corner-top), transparent 60%),
-    radial-gradient(48rem 34rem at 94% 108%, var(--glass-mesh-corner-bottom), transparent 60%);
+    radial-gradient(42rem 34rem at 26% 18%, var(--glass-mesh-violet), transparent 60%),
+    radial-gradient(36rem 30rem at 78% 42%, var(--glass-mesh-pink), transparent 62%),
+    radial-gradient(40rem 34rem at 44% 78%, var(--glass-mesh-cyan), transparent 62%),
+    radial-gradient(58rem 38rem at 8% -8%, var(--glass-mesh-corner-top), transparent 58%),
+    radial-gradient(50rem 36rem at 94% 108%, var(--glass-mesh-corner-bottom), transparent 58%);
+  transition: opacity 0.35s var(--ease-out-quart);
+}
+body.has-wallpaper::before {
+  opacity: 0.22;
 }
 
 /* 2. Sticky Top Bar — Liquid Glass overlap tier */
@@ -1551,10 +1578,10 @@ body::before {
   z-index: 80;
   padding: 12px 18px;
   background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
-  border-bottom: 1px solid var(--hairline);
-  box-shadow: inset 0 -1px 0 var(--glass-rim-bottom);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-rim-top), inset 0 -1px 0 var(--glass-rim-bottom);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
 }
 .app-bar-title h1 {
   font-size: 19px;
@@ -1568,16 +1595,29 @@ body::before {
   font-variant-numeric: tabular-nums;
 }
 
-/* 3. Unified Apple Content Surfaces (solid clean surface + hairline, NOT over-glassed) */
+/* 3. Full Liquid Glass Content Cards (.md-card / .tz-card) */
 .md-card,
 .tz-card {
-  background: var(--surface) !important;
-  border: 1px solid var(--hairline) !important;
+  position: relative;
+  background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom)) !important;
+  border: 1px solid var(--glass-border) !important;
   border-radius: var(--r-panel) !important;
-  box-shadow: var(--sh-card) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  transition: transform 0.2s var(--ease-out-quart), box-shadow 0.2s var(--ease-out-quart);
+  box-shadow:
+    var(--glass-shadow),
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 0 0 1px var(--glass-rim-hairline),
+    inset 0 -1px 0 var(--glass-rim-bottom) !important;
+  backdrop-filter: blur(20px) saturate(185%);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  transition: transform 0.22s var(--ease-spring), box-shadow 0.22s var(--ease-out-quart), background 0.2s;
+}
+html[data-theme="light"] .md-card,
+html[data-theme="light"] .tz-card {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.44), rgba(246, 248, 252, 0.28)) !important;
+}
+html[data-theme="dark"] .md-card,
+html[data-theme="dark"] .tz-card {
+  background: linear-gradient(180deg, rgba(36, 36, 42, 0.46), rgba(22, 22, 28, 0.34)) !important;
 }
 .card-title,
 .tz-card-name {
@@ -1590,16 +1630,25 @@ body::before {
   line-height: 1.55;
 }
 
-/* Inner cells & rows: calm hairline/tonal separation, no heavy nested borders */
+/* Inner glass wells & rows: translucent glass chips, no muddy opaque boxes */
 .tele-cell,
 .sensor-item,
 .tz-coeff-cell,
 .slider-box {
-  background: var(--md-surface-container-low) !important;
-  border: 1px solid var(--hairline) !important;
+  background: rgba(255, 255, 255, 0.26) !important;
+  border: 1px solid rgba(255, 255, 255, 0.42) !important;
   border-radius: var(--r-thumb) !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55) !important;
+  backdrop-filter: blur(8px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(8px) saturate(140%) !important;
+}
+html[data-theme="dark"] .tele-cell,
+html[data-theme="dark"] .sensor-item,
+html[data-theme="dark"] .tz-coeff-cell,
+html[data-theme="dark"] .slider-box {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
 }
 .tele-val,
 .sensor-val,
@@ -1637,17 +1686,26 @@ body::before {
   border-top-color: transparent !important;
 }
 
-/* Inputs & Sliders */
+/* Inputs & Sliders — translucent glass wells */
 .num-input,
 .step-in,
 .coeff-in,
 .proto-select {
-  background: var(--md-surface-container-low) !important;
-  border: 1px solid var(--hairline) !important;
+  background: rgba(255, 255, 255, 0.34) !important;
+  border: 1px solid rgba(255, 255, 255, 0.48) !important;
   border-radius: 10px !important;
   color: var(--text) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55) !important;
   font-family: var(--font);
-  transition: border-color 0.16s var(--ease-out-quart), box-shadow 0.16s var(--ease-out-quart);
+  transition: border-color 0.16s var(--ease-out-quart), box-shadow 0.16s var(--ease-out-quart), background 0.16s;
+}
+html[data-theme="dark"] .num-input,
+html[data-theme="dark"] .step-in,
+html[data-theme="dark"] .coeff-in,
+html[data-theme="dark"] .proto-select {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15) !important;
 }
 .num-input:focus,
 .step-in:focus,
@@ -1662,57 +1720,90 @@ input[type="checkbox"],
   accent-color: var(--accent);
 }
 
-/* 4. Buttons, Chips & Apple Segmented Pills (Monet --seed-h reactive) */
+/* 4. Buttons, Chips & Apple Segmented Pills — Liquid Glass (Monet --seed-h reactive) */
 button {
   border-radius: var(--r-pill);
   font-family: var(--font);
   font-weight: 600;
   letter-spacing: -0.01em;
-  background-color: var(--md-secondary-container);
-  color: var(--md-on-secondary-container);
-  transition: transform 0.16s var(--ease-out-quart), opacity 0.16s, background-color 0.16s, color 0.16s;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.22));
+  color: var(--accent-link);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-rim-top), 0 2px 8px rgba(0, 0, 0, 0.05);
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  transition: transform 0.16s var(--ease-out-quart), opacity 0.16s, background 0.16s, color 0.16s;
+}
+html[data-theme="dark"] button {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.06));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 2px 10px rgba(0, 0, 0, 0.25);
 }
 button:active {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 button.filled {
-  background-color: var(--accent);
+  background: linear-gradient(
+    155deg,
+    hsla(var(--seed-h), 92%, 48%, 0.84),
+    hsla(calc(var(--seed-h) + 24), 84%, 52%, 0.78)
+  );
   color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.36);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 6px 18px hsla(var(--seed-h), 85%, 45%, 0.26);
 }
 button.tonal-primary {
-  background-color: var(--accent-soft);
+  background: linear-gradient(
+    180deg,
+    hsla(var(--seed-h), 88%, 54%, 0.22),
+    hsla(var(--seed-h), 82%, 48%, 0.14)
+  );
   color: var(--accent-link);
+  border-color: hsla(var(--seed-h), 70%, 55%, 0.30);
 }
 button.outlined {
-  background-color: transparent;
-  border: 1px solid hsla(var(--seed-h), 40%, 50%, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid hsla(var(--seed-h), 45%, 52%, 0.34);
   color: var(--accent-link);
+}
+button.error-tonal {
+  background: rgba(255, 59, 48, 0.16);
+  border-color: rgba(255, 59, 48, 0.28);
+  color: var(--md-on-error-container);
 }
 button.icon-btn {
   border-radius: var(--r-pill);
-  background: var(--md-secondary-container);
   color: var(--accent-link);
-  border: 1px solid var(--hairline);
 }
 .badge-tonal,
 .tag-pill {
   border-radius: var(--r-pill) !important;
-  border: 1px solid var(--hairline);
-  backdrop-filter: blur(6px) saturate(125%);
-  -webkit-backdrop-filter: blur(6px) saturate(125%);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-rim-top);
+  backdrop-filter: blur(8px) saturate(140%);
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
   font-weight: 600;
 }
 .md-seg-switch,
 .mode-slider {
   border-radius: var(--r-pill) !important;
-  background: var(--md-surface-container-low) !important;
-  border: 1px solid var(--hairline) !important;
+  background: rgba(255, 255, 255, 0.24) !important;
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: inset 0 1px 0 var(--glass-rim-top) !important;
+  backdrop-filter: blur(10px) saturate(150%) !important;
+  -webkit-backdrop-filter: blur(10px) saturate(150%) !important;
   padding: 3px !important;
+}
+html[data-theme="dark"] .md-seg-switch,
+html[data-theme="dark"] .mode-slider {
+  background: rgba(255, 255, 255, 0.07) !important;
 }
 .md-seg-opt,
 .mode-opt {
   border-radius: var(--r-pill) !important;
-  background: transparent;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
   color: var(--text-2);
   font-weight: 600;
 }
@@ -1892,6 +1983,8 @@ html[data-theme="dark"] .md-nav-pill {
 </style>
 </head>
 <body>
+<div id="lgWallpaperLayer" aria-hidden="true"></div>
+<div id="lgWallpaperScrim" aria-hidden="true"></div>
 
 <div class="container">
   <!-- 顶部当前运行状态栏 -->
@@ -2077,6 +2170,37 @@ html[data-theme="dark"] .md-nav-pill {
             <div class="swatch" data-hue="262" style="background:#7c3aed" onclick="setMonetHue(262, '鸢尾紫')" title="鸢尾紫"></div>
             <div class="swatch" data-hue="346" style="background:#e11d48" onclick="setMonetHue(346, '绯红色')" title="绯红色"></div>
             <div class="swatch" data-hue="36" style="background:#d97706" onclick="setMonetHue(36, '琥珀金')" title="琥珀金"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ctrl-row">
+        <div>
+          <div>自定义液态玻璃壁纸</div>
+          <div id="lgWallStatus" style="font-size:11px;color:var(--md-on-surface-variant)">当前使用默认极光氛围光</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px">
+          <input type="file" id="lgWallInput" accept="image/*" style="display:none" onchange="lgOnWallpaperFile(this)">
+          <button class="sm tonal-primary" onclick="document.getElementById('lgWallInput').click()">选择图片</button>
+          <button class="sm" id="btnLgWallClear" onclick="lgClearWallpaper()" style="display:none">清除</button>
+        </div>
+      </div>
+
+      <div id="lgWallTuning" style="display:none;margin-top:8px">
+        <div class="slider-box" style="margin:0;padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+          <div>
+            <div class="slider-top">
+              <span style="font-size:12px;color:var(--md-on-surface-variant)">壁纸模糊度</span>
+              <span class="slider-val-lbl" id="lgWallBlurVal">4px</span>
+            </div>
+            <input type="range" id="lgWallBlurSlider" class="md-slider" min="0" max="24" step="1" value="4" oninput="lgSetWallBlur(this.value)">
+          </div>
+          <div>
+            <div class="slider-top">
+              <span style="font-size:12px;color:var(--md-on-surface-variant)">壁纸柔化遮罩</span>
+              <span class="slider-val-lbl" id="lgWallDimVal">18%</span>
+            </div>
+            <input type="range" id="lgWallDimSlider" class="md-slider" min="0" max="60" step="2" value="18" oninput="lgSetWallDim(this.value)">
           </div>
         </div>
       </div>
@@ -6202,12 +6326,24 @@ function chgStopPolling() {
   }
 
   function boot() {
-    const sel = '.top-app-bar, .md-navbar, .md-efab';
+    const sel = '.top-app-bar, .md-navbar, .md-efab, .md-card, .tz-card';
+    const seen = new WeakSet();
     const ro = new ResizeObserver(scheduleAll);
-    document.querySelectorAll(sel).forEach(el => {
-      targets.push(el);
-      ro.observe(el);
+    function scan(root) {
+      if (!root || !root.querySelectorAll) return;
+      root.querySelectorAll(sel).forEach(el => {
+        if (seen.has(el)) return;
+        seen.add(el);
+        targets.push(el);
+        ro.observe(el);
+      });
+    }
+    scan(document);
+    const mo = new MutationObserver(() => {
+      scan(document);
+      scheduleAll();
     });
+    mo.observe(document.body, { childList: true, subtree: true });
     let winTimer = 0;
     window.addEventListener('resize', () => {
       clearTimeout(winTimer);
@@ -6221,6 +6357,161 @@ function chgStopPolling() {
   } else {
     boot();
   }
+})();
+
+/* ==================== Custom Liquid Glass Wallpaper Engine ==================== */
+const LG_WALL_KEY = 'horae_lg_wall_v1';
+const LG_WALL_BLUR_KEY = 'horae_lg_wall_blur_v1';
+const LG_WALL_DIM_KEY = 'horae_lg_wall_dim_v1';
+
+function lgUpdateWallScrim() {
+  const scrim = $('lgWallpaperScrim');
+  if (!scrim) return;
+  const hasWall = document.body.classList.contains('has-wallpaper');
+  if (!hasWall) {
+    scrim.style.backgroundColor = 'transparent';
+    return;
+  }
+  const dim = Math.max(0, Math.min(60, parseInt(localStorage.getItem(LG_WALL_DIM_KEY) || '18', 10) || 18));
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  scrim.style.backgroundColor = isDark
+    ? `rgba(8, 8, 12, ${(dim / 100).toFixed(2)})`
+    : `rgba(245, 245, 247, ${(dim / 100).toFixed(2)})`;
+}
+
+function lgApplyWallpaper(dataUrl) {
+  const layer = $('lgWallpaperLayer');
+  const statusEl = $('lgWallStatus');
+  const clearBtn = $('btnLgWallClear');
+  const tuning = $('lgWallTuning');
+  if (!layer) return;
+
+  const blur = Math.max(0, Math.min(24, parseInt(localStorage.getItem(LG_WALL_BLUR_KEY) || '4', 10) || 4));
+  const dim = Math.max(0, Math.min(60, parseInt(localStorage.getItem(LG_WALL_DIM_KEY) || '18', 10) || 18));
+
+  if (dataUrl) {
+    layer.style.backgroundImage = `url("${dataUrl}")`;
+    layer.style.filter = `blur(${blur}px) saturate(118%)`;
+    document.body.classList.add('has-wallpaper');
+    if (statusEl) statusEl.textContent = `已启用自定义壁纸 · 模糊 ${blur}px · 遮罩 ${dim}%`;
+    if (clearBtn) clearBtn.style.display = '';
+    if (tuning) tuning.style.display = '';
+  } else {
+    layer.style.backgroundImage = '';
+    layer.style.filter = '';
+    document.body.classList.remove('has-wallpaper');
+    if (statusEl) statusEl.textContent = '当前使用默认极光氛围光';
+    if (clearBtn) clearBtn.style.display = 'none';
+    if (tuning) tuning.style.display = 'none';
+  }
+  if ($('lgWallBlurSlider')) $('lgWallBlurSlider').value = String(blur);
+  if ($('lgWallBlurVal')) $('lgWallBlurVal').textContent = `${blur}px`;
+  if ($('lgWallDimSlider')) $('lgWallDimSlider').value = String(dim);
+  if ($('lgWallDimVal')) $('lgWallDimVal').textContent = `${dim}%`;
+  lgUpdateWallScrim();
+}
+
+function lgExtractDominantHue(canvas) {
+  const ctx = canvas.getContext('2d');
+  const sw = Math.min(48, canvas.width), sh = Math.min(48, canvas.height);
+  const tmp = document.createElement('canvas');
+  tmp.width = sw; tmp.height = sh;
+  tmp.getContext('2d').drawImage(canvas, 0, 0, sw, sh);
+  const d = tmp.getContext('2d').getImageData(0, 0, sw, sh).data;
+  let sinSum = 0, cosSum = 0, wSum = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    const delta = max - min;
+    if (delta < 0.08) continue;
+    const l = (max + min) / 2;
+    const s = delta / (1 - Math.abs(2 * l - 1));
+    let h = 0;
+    if (max === r) h = ((g - b) / delta) % 6;
+    else if (max === g) h = (b - r) / delta + 2;
+    else h = (r - g) / delta + 4;
+    h = (h * 60 + 360) % 360;
+    const rad = h * Math.PI / 180;
+    const wt = s * s * (1 - Math.abs(l - 0.5));
+    sinSum += Math.sin(rad) * wt;
+    cosSum += Math.cos(rad) * wt;
+    wSum += wt;
+  }
+  if (wSum <= 0) return null;
+  return Math.round((Math.atan2(sinSum, cosSum) * 180 / Math.PI + 360) % 360);
+}
+
+function lgOnWallpaperFile(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const maxEdge = 1440;
+      const scale = Math.min(1, maxEdge / Math.max(img.width, img.height, 1));
+      const cw = Math.max(1, Math.round(img.width * scale));
+      const ch = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      canvas.getContext('2d').drawImage(img, 0, 0, cw, ch);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      try {
+        localStorage.setItem(LG_WALL_KEY, dataUrl);
+      } catch (e) {
+        const small = canvas.toDataURL('image/jpeg', 0.62);
+        try { localStorage.setItem(LG_WALL_KEY, small); } catch (_) {}
+      }
+      lgApplyWallpaper(localStorage.getItem(LG_WALL_KEY) || dataUrl);
+      const hue = lgExtractDominantHue(canvas);
+      if (hue !== null && typeof setMonetHue === 'function') {
+        setMonetHue(hue, '壁纸主色', false);
+      }
+      if (typeof toast === 'function') toast('已应用自定义液态玻璃壁纸并提取主色');
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+  input.value = '';
+}
+
+function lgClearWallpaper() {
+  try { localStorage.removeItem(LG_WALL_KEY); } catch (e) {}
+  lgApplyWallpaper('');
+  if (typeof toast === 'function') toast('已恢复默认极光氛围背景');
+}
+
+function lgSetWallBlur(v) {
+  const blur = Math.max(0, Math.min(24, parseInt(v, 10) || 0));
+  try { localStorage.setItem(LG_WALL_BLUR_KEY, String(blur)); } catch (e) {}
+  const layer = $('lgWallpaperLayer');
+  if (layer) layer.style.filter = `blur(${blur}px) saturate(118%)`;
+  if ($('lgWallBlurVal')) $('lgWallBlurVal').textContent = `${blur}px`;
+  const dim = parseInt(localStorage.getItem(LG_WALL_DIM_KEY) || '18', 10) || 18;
+  if ($('lgWallStatus') && document.body.classList.contains('has-wallpaper')) {
+    $('lgWallStatus').textContent = `已启用自定义壁纸 · 模糊 ${blur}px · 遮罩 ${dim}%`;
+  }
+}
+
+function lgSetWallDim(v) {
+  const dim = Math.max(0, Math.min(60, parseInt(v, 10) || 0));
+  try { localStorage.setItem(LG_WALL_DIM_KEY, String(dim)); } catch (e) {}
+  if ($('lgWallDimVal')) $('lgWallDimVal').textContent = `${dim}%`;
+  lgUpdateWallScrim();
+  const blur = parseInt(localStorage.getItem(LG_WALL_BLUR_KEY) || '4', 10) || 4;
+  if ($('lgWallStatus') && document.body.classList.contains('has-wallpaper')) {
+    $('lgWallStatus').textContent = `已启用自定义壁纸 · 模糊 ${blur}px · 遮罩 ${dim}%`;
+  }
+}
+
+(function initWallpaper() {
+  try {
+    const saved = localStorage.getItem(LG_WALL_KEY);
+    if (saved) lgApplyWallpaper(saved);
+  } catch (e) {}
+  const themeObs = new MutationObserver(lgUpdateWallScrim);
+  themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 })();
 </script>
 </body>
