@@ -496,11 +496,60 @@ button.icon-btn svg {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 0;
+  gap: 10px;
+  padding: 11px 0;
   border-top: 1px solid var(--md-outline-variant);
   font-size: 13px;
   color: var(--md-on-surface);
+}
+.ctrl-row-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 0;
+  border-top: 1px solid var(--md-outline-variant);
+  font-size: 13px;
+  color: var(--md-on-surface);
+}
+.ctrl-meta { min-width: 0; flex: 1; }
+.ctrl-title { font-size: 13.5px; font-weight: 500; line-height: 1.3; }
+.ctrl-sub { font-size: 11px; color: var(--md-on-surface-variant); margin-top: 2px; line-height: 1.35; }
+.ctrl-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.sys-swatch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: var(--glass-bg-sub);
+  border: 1px solid var(--glass-border-subtle);
+}
+details.sys-fold { padding: 0 !important; overflow: hidden; }
+details.sys-fold > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+details.sys-fold > summary::-webkit-details-marker { display: none; }
+details.sys-fold > summary .fold-arrow {
+  width: 18px;
+  height: 18px;
+  color: var(--md-on-surface-variant);
+  transition: transform 0.22s ease;
+  flex-shrink: 0;
+}
+details.sys-fold[open] > summary .fold-arrow { transform: rotate(180deg); }
+details.sys-fold .sys-fold-body {
+  padding: 0 16px 14px;
+  border-top: 1px solid var(--md-outline-variant);
+  padding-top: 12px;
 }
 .num-input {
   width: 58px;
@@ -2180,49 +2229,56 @@ html[data-theme="dark"] .mode-slider {
 
   <!-- ==================== 分区 3: 外观设置、底层参数、服务控制 & 备份 ==================== -->
   <div id="paneSystem" class="tab-pane">
-    <div class="md-card">
-      <div class="card-hdr">
-        <span class="card-title">界面外观与莫奈取色</span>
+    <div class="md-card" style="padding:14px 16px">
+      <div class="card-hdr" style="margin-bottom:6px;gap:8px">
+        <span class="card-title">界面外观</span>
         <span class="badge-tonal" id="monetLabel">莫奈: 自动壁纸</span>
       </div>
 
-      <div class="ctrl-row" style="border-top:none;padding-top:2px">
-        <span>深浅色模式</span>
-        <div style="display:flex;gap:6px">
+      <div class="ctrl-row" style="border-top:none;padding-top:4px">
+        <div class="ctrl-meta">
+          <div class="ctrl-title">深浅色模式</div>
+        </div>
+        <div class="ctrl-actions">
           <button class="sm" id="btnThemeAuto" onclick="setThemePref('auto')">跟随系统</button>
           <button class="sm" id="btnThemeLight" onclick="setThemePref('light')">浅色</button>
           <button class="sm" id="btnThemeDark" onclick="setThemePref('dark')">深色</button>
         </div>
       </div>
 
-      <div class="ctrl-row">
-        <span>莫奈取色模式</span>
-        <div style="display:flex;align-items:center;gap:10px">
-          <button class="sm" id="btnMonetAuto" onclick="resetMonetAuto()">壁纸取色</button>
-          <div class="swatch-row">
-            <div class="swatch" data-hue="216" style="background:#0066ff" onclick="setMonetHue(216, '海蔚蓝')" title="海蔚蓝"></div>
-            <div class="swatch" data-hue="174" style="background:#0d9488" onclick="setMonetHue(174, '青碧色')" title="青碧色"></div>
-            <div class="swatch" data-hue="142" style="background:#16a34a" onclick="setMonetHue(142, '森绿色')" title="森绿色"></div>
-            <div class="swatch" data-hue="262" style="background:#7c3aed" onclick="setMonetHue(262, '鸢尾紫')" title="鸢尾紫"></div>
-            <div class="swatch" data-hue="346" style="background:#e11d48" onclick="setMonetHue(346, '绯红色')" title="绯红色"></div>
-            <div class="swatch" data-hue="36" style="background:#d97706" onclick="setMonetHue(36, '琥珀金')" title="琥珀金"></div>
+      <div class="ctrl-row-stack">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <div class="ctrl-meta">
+            <div class="ctrl-title">莫奈主题色</div>
+            <div class="ctrl-sub">跟随系统壁纸或手动挑选强调色</div>
           </div>
+          <div class="ctrl-actions">
+            <button class="sm" id="btnMonetAuto" onclick="resetMonetAuto()">壁纸取色</button>
+          </div>
+        </div>
+        <div class="sys-swatch-bar">
+          <div class="swatch" data-hue="216" style="background:#0066ff" onclick="setMonetHue(216, '海蔚蓝')" title="海蔚蓝"></div>
+          <div class="swatch" data-hue="174" style="background:#0d9488" onclick="setMonetHue(174, '青碧色')" title="青碧色"></div>
+          <div class="swatch" data-hue="142" style="background:#16a34a" onclick="setMonetHue(142, '森绿色')" title="森绿色"></div>
+          <div class="swatch" data-hue="262" style="background:#7c3aed" onclick="setMonetHue(262, '鸢尾紫')" title="鸢尾紫"></div>
+          <div class="swatch" data-hue="346" style="background:#e11d48" onclick="setMonetHue(346, '绯红色')" title="绯红色"></div>
+          <div class="swatch" data-hue="36" style="background:#d97706" onclick="setMonetHue(36, '琥珀金')" title="琥珀金"></div>
         </div>
       </div>
 
-      <div class="ctrl-row">
-        <div>
-          <div>自定义液态玻璃壁纸</div>
-          <div id="lgWallStatus" style="font-size:11px;color:var(--md-on-surface-variant)">当前使用默认极光氛围光</div>
+      <div class="ctrl-row" style="padding-bottom:2px">
+        <div class="ctrl-meta">
+          <div class="ctrl-title">液态玻璃壁纸</div>
+          <div class="ctrl-sub" id="lgWallStatus">当前使用默认极光氛围光</div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px">
+        <div class="ctrl-actions">
           <input type="file" id="lgWallInput" accept="image/*" style="display:none" onchange="lgOnWallpaperFile(this)">
           <button class="sm tonal-primary" onclick="document.getElementById('lgWallInput').click()">选择图片</button>
           <button class="sm" id="btnLgWallClear" onclick="lgClearWallpaper()" style="display:none">清除</button>
         </div>
       </div>
 
-      <div id="lgWallTuning" style="display:none;margin-top:8px">
+      <div id="lgWallTuning" style="display:none;margin-top:10px">
         <div class="slider-box" style="margin:0;padding:10px 12px;display:flex;flex-direction:column;gap:8px">
           <div>
             <div class="slider-top">
@@ -2243,114 +2299,137 @@ html[data-theme="dark"] .mode-slider {
     </div>
 
     <div class="md-card" style="padding:14px 16px">
-      <div class="card-hdr" style="margin-bottom:0;gap:8px">
-        <div style="min-width:0">
-          <div class="card-title" style="font-size:15px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <span>CPU 限频保护 (cpulimit)</span>
-            <span class="badge-tonal" id="sysCpulimitBadge" style="font-size:10px;padding:1px 7px">检测中</span>
-          </div>
-          <div id="sysCpulimitSub" style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:3px">persist.vendor.enable.cpulimit: --</div>
-          <div style="font-size:11px;color:var(--md-warn);margin-top:4px;font-weight:500">注意：关闭可能导致游戏功耗异常升高、机身发热加剧</div>
-        </div>
-        <label class="md-switch" title="开启=启用原厂 cpulimit 限频保护；关闭=解除 cpulimit（可能导致游戏功耗异常升高）">
-          <input type="checkbox" id="sysCpulimitSwitch" checked onchange="sysToggleCpulimit(this.checked)">
-          <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
-        </label>
+      <div class="card-hdr" style="margin-bottom:6px">
+        <span class="card-title">服务与运行时控制</span>
       </div>
-    </div>
 
-    <div class="md-card">
-      <div class="card-hdr">
-        <span class="card-title">传感器容错与大数据参数</span>
-      </div>
-      <div class="ctrl-row" style="border-top:none;padding-top:2px">
-        <div>
-          <div>NTC 传感器故障容错采样窗口</div>
-          <div style="font-size:11px;color:var(--md-on-surface-variant)">连续多少次采样读数损坏后切入备用电池拟合模型 (max_abn_tz_detect_times)</div>
+      <div class="ctrl-row-stack" style="border-top:none;padding-top:2px">
+        <div class="ctrl-meta">
+          <div class="ctrl-title">Horae 温控服务</div>
         </div>
-        <input type="number" id="inMaxAbn" class="num-input" value="60" onchange="onGlobalParamChange()">
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+          <button class="sm filled" onclick="ctrlService('start')">启用服务</button>
+          <button class="sm" onclick="ctrlService('restart')">重启进程</button>
+          <button class="sm error-tonal" onclick="ctrlService('stop')">停止服务</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <button class="sm tonal-primary" onclick="hotReload()">在线热重载配置</button>
+          <button class="sm error-tonal" onclick="rollbackFactory()">清除覆盖层回滚原厂</button>
+        </div>
       </div>
+
       <div class="ctrl-row">
-        <div>
-          <div>温控大数据云端统计采集</div>
-          <div style="font-size:11px;color:var(--md-on-surface-variant)">控制 OplusFramework 温控统计上报开关 (big_data.enable)</div>
+        <div class="ctrl-meta">
+          <div class="ctrl-title">调试日志级别</div>
+          <div class="ctrl-sub">persist.sys.horae.loglevel</div>
         </div>
-        <input type="checkbox" id="chkBigData" onchange="onGlobalParamChange()" style="width:18px;height:18px;accent-color:var(--md-primary);flex-shrink:0">
-      </div>
-    </div>
-
-    <div class="md-card">
-      <div class="card-hdr">
-        <span class="card-title">守护进程与运行时控制</span>
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px">
-        <button class="sm filled" onclick="ctrlService('start')">启用服务</button>
-        <button class="sm" onclick="ctrlService('restart')">重启进程</button>
-        <button class="sm error-tonal" onclick="ctrlService('stop')">停止服务</button>
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-        <button class="sm tonal-primary" onclick="hotReload()">在线热重载配置</button>
-        <button class="sm error-tonal" onclick="rollbackFactory()">清除覆盖层回滚原厂</button>
-      </div>
-      <div class="ctrl-row" style="margin-top:8px">
-        <span>调试日志级别 (persist.sys.horae.loglevel)</span>
-        <div style="display:flex;gap:6px">
+        <div class="ctrl-actions">
           <button class="sm" onclick="ctrlService('loglevel', '0')">0</button>
           <button class="sm" onclick="ctrlService('loglevel', '1')">1</button>
           <button class="sm" onclick="ctrlService('loglevel', '2')">2</button>
         </div>
       </div>
-      <div class="ctrl-row" style="margin-top:8px;display:block">
-        <div style="margin-bottom:8px;font-weight:600">充电服务与 Hook 控制 (charger-V12-service)</div>
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px">
+
+      <div class="ctrl-row-stack" style="padding-bottom:2px">
+        <div class="ctrl-meta">
+          <div class="ctrl-title">充电服务与曲线注入</div>
+          <div class="ctrl-sub">charger-V12-service / Ptrace Hook</div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
           <button class="sm filled" onclick="chgSysCtrl('enable')">注入 Hook</button>
-          <button class="sm" onclick="chgSysCtrl('reload')">重启充电服务</button>
+          <button class="sm" onclick="chgSysCtrl('reload')">重启服务</button>
           <button class="sm error-tonal" onclick="chgSysCtrl('disable')">停用 Hook</button>
         </div>
         <button class="sm error-tonal" style="width:100%" onclick="chgRestoreFile()">恢复当前充电曲线为原厂配置</button>
       </div>
     </div>
 
-    <div class="md-card">
-      <div class="card-hdr" style="gap:8px">
-        <span class="card-title">全局备份管理 (Horae + 充电曲线)</span>
-        <div style="display:flex;gap:6px">
-          <button class="sm tonal-primary" onclick="createGlobalBackup()">创建全局备份</button>
+    <div class="md-card" style="padding:14px 16px">
+      <div class="card-hdr" style="margin-bottom:6px">
+        <span class="card-title">传感器与统计参数</span>
+      </div>
+      <div class="ctrl-row" style="border-top:none;padding-top:4px">
+        <div class="ctrl-meta">
+          <div class="ctrl-title">NTC 故障容错采样窗口</div>
+          <div class="ctrl-sub">连续读数异常后切入备用拟合模型 (max_abn_tz_detect_times)</div>
+        </div>
+        <input type="number" id="inMaxAbn" class="num-input" value="60" onchange="onGlobalParamChange()">
+      </div>
+      <div class="ctrl-row" style="padding-bottom:2px">
+        <div class="ctrl-meta">
+          <div class="ctrl-title">温控大数据云端上报</div>
+          <div class="ctrl-sub">OplusFramework 统计采集开关 (big_data.enable)</div>
+        </div>
+        <label class="md-switch">
+          <input type="checkbox" id="chkBigData" onchange="onGlobalParamChange()">
+          <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+
+    <div class="md-card" style="padding:14px 16px">
+      <div class="card-hdr" style="gap:8px;margin-bottom:10px">
+        <div class="ctrl-meta">
+          <div class="card-title">全局备份管理</div>
+          <div class="ctrl-sub">包含 Horae 策略与充电曲线快照</div>
+        </div>
+        <div class="ctrl-actions">
+          <button class="sm tonal-primary" onclick="createGlobalBackup()">创建备份</button>
           <button class="sm" onclick="loadBackups()">刷新</button>
         </div>
       </div>
       <div id="backupList" style="font-size:12px;color:var(--md-on-surface-variant)">加载中...</div>
     </div>
 
-    <div class="md-card">
-      <div class="card-hdr">
-        <span class="card-title">Horae JSON 源码编辑</span>
-        <div style="display:flex;gap:6px">
+    <details class="md-card sys-fold">
+      <summary>
+        <div class="ctrl-meta">
+          <div class="card-title" style="font-size:14.5px">Horae JSON 源码编辑</div>
+          <div class="ctrl-sub">高级开发者选项 · 直接编辑原始策略 JSON</div>
+        </div>
+        <svg class="fold-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </summary>
+      <div class="sys-fold-body">
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-bottom:8px">
           <button class="sm" onclick="syncJsonEditor()">从界面同步</button>
           <button class="sm tonal-primary" onclick="applyJsonEditorToUi()">应用至界面</button>
         </div>
+        <textarea id="rawJsonArea" class="json-editor" spellcheck="false"></textarea>
       </div>
-      <textarea id="rawJsonArea" class="json-editor" spellcheck="false"></textarea>
-    </div>
+    </details>
 
-    <div class="md-card">
-      <div class="card-hdr">
-        <span class="card-title" id="chgRawCardTitle">充电曲线源码编辑</span>
-        <div style="display:flex;gap:6px">
+    <details class="md-card sys-fold">
+      <summary>
+        <div class="ctrl-meta">
+          <div class="card-title" style="font-size:14.5px" id="chgRawCardTitle">充电曲线源码编辑</div>
+          <div class="ctrl-sub">高级开发者选项 · 直接编辑充电配置文本</div>
+        </div>
+        <svg class="fold-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </summary>
+      <div class="sys-fold-body">
+        <div style="display:flex;justify-content:flex-end;gap:6px;margin-bottom:8px">
           <button class="sm" onclick="chgSyncRawFromUi()">从曲线同步</button>
           <button class="sm tonal-primary" onclick="chgApplyRawToUi()">应用至曲线</button>
         </div>
+        <textarea id="chgRawEditor" class="json-editor" spellcheck="false" oninput="chgMarkDirty(true)"></textarea>
       </div>
-      <textarea id="chgRawEditor" class="json-editor" spellcheck="false" oninput="chgMarkDirty(true)"></textarea>
-    </div>
+    </details>
 
-    <div class="md-card">
-      <div class="card-hdr">
-        <span class="card-title">终端输出与加密自检</span>
-        <button class="sm" onclick="runSelftest()">FIPS-197 自检</button>
+    <details class="md-card sys-fold">
+      <summary>
+        <div class="ctrl-meta">
+          <div class="card-title" style="font-size:14.5px">终端输出与加密自检</div>
+          <div class="ctrl-sub">查看命令执行日志与 FIPS-197 加解密校验</div>
+        </div>
+        <svg class="fold-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </summary>
+      <div class="sys-fold-body">
+        <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+          <button class="sm" onclick="runSelftest()">FIPS-197 自检</button>
+        </div>
+        <pre id="outLog" class="log-box">就绪</pre>
       </div>
-      <pre id="outLog" class="log-box">就绪</pre>
-    </div>
+    </details>
   </div>
 
   <!-- ==================== 分区 3: 充电温控曲线 (FastChg Ptrace Hook) ==================== -->
