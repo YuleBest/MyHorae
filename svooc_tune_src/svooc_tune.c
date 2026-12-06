@@ -1135,9 +1135,28 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 }
 
 static struct kprobe vote_kp = {
-	.symbol_name = "vote",
+	.symbol_name = "oplus_chg_v2:vote",
 	.pre_handler = vote_pre,
 };
+
+static bool register_vote_kprobe(void)
+{
+	static const char * const cands[] = {
+		"oplus_chg_v2:vote",
+		"oplus_chg:vote",
+		"vote",
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(cands); i++) {
+		vote_kp.symbol_name = cands[i];
+		vote_kp.addr = NULL;
+		vote_kp.flags = 0;
+		if (register_kprobe(&vote_kp) == 0)
+			return true;
+	}
+	return false;
+}
 
 static int __init svooc_tune_init(void)
 {
@@ -1160,7 +1179,7 @@ static int __init svooc_tune_init(void)
 
 	if (register_kretprobe(&tz_krp) == 0)
 		tz_kp_ok = true;
-	if (register_kprobe(&vote_kp) == 0)
+	if (register_vote_kprobe())
 		vote_kp_ok = true;
 
 	if (!kp_ok && !puc_kp_ok && !vote_kp_ok) {

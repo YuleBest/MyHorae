@@ -26,6 +26,29 @@ fi
 SVOOC_CONF="/data/adb/horae_policy/svooc_tune.conf"
 SVOOC_PARAM="/sys/module/svooc_tune/parameters"
 
+svooc_insmod_auto() {
+    [ -f "$SVOOC_KO" ] && insmod "$SVOOC_KO" 2>/dev/null && return 0
+    if [ -n "$_KVER" ] && [ -d "$MODDIR/tools/ko" ]; then
+        if [ "$_PSZ" = "16384" ]; then
+            for _cand in "$MODDIR/tools/ko/${_KVER}-16k"-*/svooc_tune.ko; do
+                [ -f "$_cand" ] || continue
+                [ "$_cand" = "$SVOOC_KO" ] && continue
+                insmod "$_cand" 2>/dev/null && return 0
+            done
+        else
+            for _cand in "$MODDIR/tools/ko/${_KVER}"-*/svooc_tune.ko; do
+                [ -f "$_cand" ] || continue
+                case "$_cand" in
+                    */"${_KVER}-16k"/svooc_tune.ko|*/"${_KVER}-16k"-*/svooc_tune.ko) continue ;;
+                esac
+                [ "$_cand" = "$SVOOC_KO" ] && continue
+                insmod "$_cand" 2>/dev/null && return 0
+            done
+        fi
+    fi
+    return 1
+}
+
 sanitize_name() {
     case "$1" in
         ""|*/*|*..*) return 1 ;;
@@ -756,8 +779,7 @@ BYPASS_SMART=1
 EOF
     fi
     if [ ! -d "$SVOOC_PARAM" ]; then
-        [ -f "$SVOOC_KO" ] || { echo "ERR: missing $SVOOC_KO"; exit 1; }
-        insmod "$SVOOC_KO" 2>/dev/null || { echo "ERR: insmod svooc_tune.ko failed (kernel mismatch)"; exit 1; }
+        svooc_insmod_auto || { echo "ERR: insmod svooc_tune.ko failed (kernel mismatch)"; exit 1; }
     fi
     printf '%s\n' "$CFG_STEPS" > "$SVOOC_PARAM/cfg_steps" || { echo "ERR: invalid cfg_steps"; exit 1; }
     printf '%s\n' "$PROBE_HOLD_S" > "$SVOOC_PARAM/probe_hold_s" || exit 1
