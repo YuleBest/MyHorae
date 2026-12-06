@@ -536,6 +536,7 @@ static int sm_last_out;
 static int g_puc_seen_max_ma;
 static atomic_t g_cached_soc = ATOMIC_INIT(100);
 static atomic_t g_cached_btemp = ATOMIC_INIT(480);
+static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
 static atomic_t g_cached_charging = ATOMIC_INIT(0);
 static atomic_t g_psy_valid = ATOMIC_INIT(0);
 static atomic_t stat_calls = ATOMIC_INIT(0);
@@ -815,6 +816,31 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 
 	now_ns = ktime_get_boottime_ns();
 	shell_temp = (s32)rd_u32(ctx->cgcl + (unsigned long)sd->last_temp_off);
+	{
+		int ref_t = atomic_read(&g_cached_shell_temp);
+
+		if (ref_t <= 0 || ref_t > 750)
+			ref_t = btemp;
+		/* 运行时交叉校验：防止编译器重排导致 last_temp_off 与 cur_lvl_off 互换 */
+		if (ref_t >= 100 && abs(shell_temp - ref_t) > 150) {
+			s32 alt_temp = (s32)rd_u32(ctx->cgcl + (unsigned long)sd->cur_lvl_off);
+
+			if (abs(alt_temp - ref_t) <= 150) {
+				int tmp_off = sd->last_temp_off;
+
+				sd->last_temp_off = sd->cur_lvl_off;
+				sd->cur_lvl_off = tmp_off;
+				shell_temp = alt_temp;
+				pr_info("svooc_tune: auto-swapped temp/lvl offsets (t=%#x lvl=%#x temp=%d ref=%d)\n",
+					sd->last_temp_off, sd->cur_lvl_off, shell_temp, ref_t);
+			} else {
+				/* 两个偏移均显著偏离真实参考温度，fail-safe 退回原厂 */
+				sm_cur_idx = -1;
+				tune_unlock(flags);
+				return 0;
+			}
+		}
+	}
 	sm_last_temp = shell_temp;
 	sm_last_temp_ts_ns = now_ns;
 
@@ -1150,8 +1176,6 @@ static bool is_curr_votable(const char *vname)
 	       strcmp(vname, "WIRED_FCC") == 0 ||
 	       strcmp(vname, "WIRED_ICL") == 0;
 }
-
-static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
 
 static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 {
