@@ -1972,6 +1972,28 @@ async function runSelftest() {
   toast(r.txt.includes('PASS') ? 'FIPS-197 AES-128-CBC 自检通过' : '自检失败');
 }
 
+async function runDiagCollect() {
+  const btn = $('btnDiagCollect');
+  if (btn) { btn.disabled = true; btn.textContent = '诊断采集中...'; }
+  try {
+    let out = '';
+    try {
+      out = await chgKsuExec(`sh "${CHG_CTL}" diag`);
+    } catch (e) {
+      out = (e && e.message) ? e.message : String(e);
+    }
+    logOut(out || '诊断完成');
+    const m = out.match(/日志文件已生成:\s*(.+)/);
+    if (m && m[1]) {
+      toast('诊断日志已导出: ' + m[1].trim(), 4200);
+    } else {
+      toast('诊断已执行，请查看下方输出', 3200);
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '一键诊断并导出 .log'; }
+  }
+}
+
 /* ==================== 初始化 ==================== */
 function preloadSecondaryPanes() {
   const run = () => {

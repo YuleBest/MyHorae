@@ -1,0 +1,255 @@
+#!/system/bin/sh
+# Feature module: read-only live charging, thermal, votable, and svooc_tune status aggregation
+# Sourced by chg_ctl.sh.
+
+num_or() {
+    case "$1" in
+        ""|*[!0-9-]*) echo "$2" ;;
+        -|*-?*-*) echo "$2" ;;
+        *) echo "$1" ;;
+    esac
+}
+
+cmd_status() {
+    PID=$(find_charger_pid)
+    INJECTED="false"
+    if [ -n "$PID" ] && grep -q "chg_hook" "/proc/$PID/maps" 2>/dev/null; then
+        INJECTED="true"
+    fi
+    TEMP=$(cat /sys/class/power_supply/battery/temp 2>/dev/null || echo 0)
+    VBAT=$(cat /sys/class/oplus_chg/battery/gauge_vbat 2>/dev/null || echo 0)
+    SOC=$(cat /sys/class/oplus_chg/battery/chip_soc 2>/dev/null || echo 0)
+    CURR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || echo 0)
+    COOL=$(cat /sys/class/oplus_chg/battery/cool_down 2>/dev/null || echo 0)
+    FAST=$(cat /sys/class/oplus_chg/usb/fast_chg_type 2>/dev/null || echo 0)
+    VOOC_EFF=$(grep "effective=" /proc/oplus-votable/VOOC_CURR/status 2>/dev/null | sed 's/.*v=//')
+    WIRED_EFF=$(grep "effective=" /proc/oplus-votable/WIRED_FCC/status 2>/dev/null | sed 's/.*v=//')
+    USB_ONLINE=$(cat /sys/class/power_supply/usb/online 2>/dev/null | tr -d '\r\n ')
+    USB_TYPE=$(cat /sys/class/power_supply/usb/type 2>/dev/null | tr -d '\r\n ')
+    USB_SUB=$(grep -o '\[[^]]*\]' /sys/class/power_supply/usb/usb_type 2>/dev/null | tr -d '[]\r\n ')
+    USB_VBUS_RAW=$(cat /sys/class/power_supply/usb/voltage_now 2>/dev/null | tr -d '\r\n ')
+    USB_IBUS_RAW=$(cat /sys/class/power_supply/usb/current_now 2>/dev/null | tr -d '\r\n ')
+    if [ "${USB_ONLINE:-0}" = "1" ]; then
+        USB_VBUS=$(awk -v v="${USB_VBUS_RAW:-0}" 'BEGIN{ v+=0; if (v<0) v=-v; if (v>30000) v=int(v/1000); printf "%d", v }')
+        USB_IBUS=$(awk -v v="${USB_IBUS_RAW:-0}" 'BEGIN{ v+=0; if (v<0) v=-v; if (v>20000) v=int(v/1000); printf "%d", v }')
+    else
+        USB_VBUS=0
+        USB_IBUS=0
+    fi
+
+    HAS_DEFAULT="false"
+    HAS_HYPER="false"
+    [ -f "$CUSTOM_DIR/charging_thermal_config_default.txt" ] && HAS_DEFAULT="true"
+    [ -f "$CUSTOM_DIR/charging_hyper_mode_config.txt" ] && HAS_HYPER="true"
+
+    MTK_SUP="false"
+    MTK_PID=""
+    MTK_INJ="false"
+    MTK_DIS="false"
+    AP_NTC="0"
+    MTK_COOL_STATE="0"
+    if mtk_is_supported; then
+        MTK_SUP="true"
+        MTK_PID=$(find_mtk_pid)
+        if [ -n "$MTK_PID" ] && grep -q "chg_hook" "/proc/$MTK_PID/maps" 2>/dev/null; then
+            MTK_INJ="true"
+        fi
+        if [ -f "$MTK_DISABLE_FLAG" ] && [ -f "$MTK_CUSTOM_CONF" ] && [ "$MTK_INJ" = "true" ]; then
+            MTK_DIS="true"
+        fi
+        AP_NTC=$(mtk_read_ap_ntc)
+        MTK_COOL_STATE=$(mtk_read_cooler_state)
+    fi
+
+    VOT_SUP="false"
+    VOT_WR="false"
+    CD_ACT="0"
+    CD_VAL="0"
+    CD_EFF=""
+    CHG_VNAME=""
+    CHG_VACT="0"
+    CHG_VVAL="0"
+    CHG_VEFF=""
+    if [ -d /proc/oplus-votable ]; then
+        VOT_SUP="true"
+        votable_is_writable /proc/oplus-votable/COOL_DOWN/force_active && VOT_WR="true"
+        CD_ACT=$(cat /proc/oplus-votable/COOL_DOWN/force_active 2>/dev/null | tr -d '\r\n ')
+        CD_VAL=$(cat /proc/oplus-votable/COOL_DOWN/force_val 2>/dev/null | tr -d '\r\n ')
+        CD_EFF=$(votable_eff_str COOL_DOWN)
+        CHG_VNAME=$(votable_pick_curr_name)
+        if [ -n "$CHG_VNAME" ]; then
+            votable_is_writable "/proc/oplus-votable/$CHG_VNAME/force_active" && VOT_WR="true"
+            CHG_VACT=$(cat "/proc/oplus-votable/$CHG_VNAME/force_active" 2>/dev/null | tr -d '\r\n ')
+            CHG_VVAL=$(cat "/proc/oplus-votable/$CHG_VNAME/force_val" 2>/dev/null | tr -d '\r\n ')
+            CHG_VEFF=$(votable_eff_str "$CHG_VNAME")
+        fi
+    fi
+
+    VOOC_ING=$(cat /sys/class/oplus_chg/battery/voocchg_ing 2>/dev/null | tr -d '\r\n ')
+    PPS_ING=$(cat /sys/class/oplus_chg/battery/ppschg_ing 2>/dev/null | tr -d '\r\n ')
+    VP_VOTES=""
+    CP_IBUS=""
+    if [ "${VOOC_ING:-0}" = "1" ]; then
+        eval "$(dmesg 2>/dev/null | tail -n 300 | awk '
+            /oplus_voocphy_set_fastchg_current:max_curr/ {
+                m=a=t=f=-1
+                if (match($0, /max_curr\[[0-9-]+\]/))  m=substr($0,RSTART+9,RLENGTH-10)
+                if (match($0, /ap_curr\[[0-9-]+\]/))   a=substr($0,RSTART+8,RLENGTH-9)
+                if (match($0, /temp_curr\[[0-9-]+\]/)) t=substr($0,RSTART+10,RLENGTH-11)
+                if (match($0, /full_limit\[[0-9-]+\]/))f=substr($0,RSTART+11,RLENGTH-12)
+                if (m != -1) vp = m "," a "," t "," f
+            }
+            /oplus_voocphy_ibus_check_event_handle/ {
+                s = 0
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /_cp_ibus$/ && $(i+1) == "=" && $(i+2) ~ /^-?[0-9]+$/) {
+                        v = $(i+2) + 0
+                        if (v < 0) v = -v
+                        s += v
+                    }
+                }
+                if (s > 0) ib = s
+            }
+            END {
+                if (vp != "") printf "VP_VOTES=\x27%s\x27\n", vp
+                if (ib > 0)   printf "CP_IBUS=\x27%d\x27\n", ib
+            }
+        ')"
+    fi
+    IBUS="${CP_IBUS:-${USB_IBUS:-0}}"
+
+    VOT_ACTIVE_SRC="WIRED_FCC"
+    if [ "${USB_SUB:-}" = "UFCS" ] && [ -r /proc/oplus-votable/UFCS_CURR/status ]; then
+        VOT_ACTIVE_SRC="UFCS_CURR"
+    elif [ "${PPS_ING:-0}" = "1" ] && [ -r /proc/oplus-votable/PPS_CURR/status ]; then
+        VOT_ACTIVE_SRC="PPS_CURR"
+    elif [ "${VOOC_ING:-0}" = "1" ] && [ -r /proc/oplus-votable/VOOC_CURR/status ]; then
+        VOT_ACTIVE_SRC="VOOC_CURR"
+    elif [ ! -r /proc/oplus-votable/WIRED_FCC/status ] && [ -n "$CHG_VNAME" ]; then
+        VOT_ACTIVE_SRC="$CHG_VNAME"
+    fi
+    VOT_ITEMS=""
+    if [ -r "/proc/oplus-votable/$VOT_ACTIVE_SRC/status" ]; then
+        VOT_ITEMS=$(awk '
+            /en=1/ && /v=/ {
+                n=$2; sub(/:$/, "", n)
+                v=""
+                for (i=1; i<=NF; i++) {
+                    if ($i ~ /^v=/) { v=substr($i, 3) }
+                }
+                if (n != "" && v != "") {
+                    if (out != "") out = out ","
+                    out = out n ":" v
+                }
+            }
+            END { printf "%s", out }
+        ' "/proc/oplus-votable/$VOT_ACTIVE_SRC/status" 2>/dev/null)
+    fi
+
+    SV_KO="false"
+    SV_LOADED="false"
+    SV_EN="0"
+    SV_READY="0"
+    SV_MIN="0"
+    SV_MAX="0"
+    SV_SMAX="0"
+    SV_IDX="-1"
+    SV_TEMP="0"
+    SV_OUT="0"
+    SV_STEPS="405:22,415:18,425:15,435:12"
+    SV_HOLD="12"
+    SV_HYST="4"
+    SV_SLOPE="15"
+    SV_SAFE="445"
+    SV_BTEMP="480"
+    SV_SOC="80"
+    SV_AP="620"
+    SV_LED="0"
+    SV_SMART="1"
+    [ -f "$SVOOC_KO" ] && SV_KO="true"
+    if [ -f "$SVOOC_CONF" ]; then
+        load_svooc_conf
+        SV_EN="${ENABLE:-1}"
+        SV_STEPS="${CFG_STEPS:-$SV_STEPS}"
+        SV_HOLD="${PROBE_HOLD_S:-$SV_HOLD}"
+        SV_HYST="${HYST_TEMP:-$SV_HYST}"
+        SV_SLOPE="${MAX_SLOPE:-$SV_SLOPE}"
+        SV_SAFE="${MAX_SAFE_TEMP:-$SV_SAFE}"
+        SV_BTEMP="${BATT_MAX_TEMP:-$SV_BTEMP}"
+        SV_SOC="${STOP_SOC:-$SV_SOC}"
+        SV_AP="${AP_MAX_TEMP:-$SV_AP}"
+        SV_LED="${BYPASS_LED:-$SV_LED}"
+        SV_SMART="${BYPASS_SMART:-$SV_SMART}"
+    fi
+    if [ -d "$SVOOC_PARAM" ]; then
+        SV_LOADED="true"
+        SV_EN=$(cat "$SVOOC_PARAM/enable" 2>/dev/null | tr -d '\r\n ')
+        case "$SV_EN" in Y|y|1) SV_EN="1" ;; *) SV_EN="0" ;; esac
+        if [ -r "$SVOOC_PARAM/ap_max_temp" ]; then
+            SV_AP=$(cat "$SVOOC_PARAM/ap_max_temp" 2>/dev/null | tr -d '\r\n ')
+        fi
+        if [ -r "$SVOOC_PARAM/bypass_led_on" ]; then
+            SV_LED=$(cat "$SVOOC_PARAM/bypass_led_on" 2>/dev/null | tr -d '\r\n ')
+            case "$SV_LED" in Y|y|1) SV_LED="1" ;; *) SV_LED="0" ;; esac
+        fi
+        if [ -r "$SVOOC_PARAM/bypass_smart_chg" ]; then
+            SV_SMART=$(cat "$SVOOC_PARAM/bypass_smart_chg" 2>/dev/null | tr -d '\r\n ')
+            case "$SV_SMART" in Y|y|1) SV_SMART="1" ;; *) SV_SMART="0" ;; esac
+        fi
+        if [ -r "$SVOOC_PARAM/status" ]; then
+            read -r _kp SV_READY SV_MIN SV_MAX SV_SMAX SV_IDX SV_TEMP SV_OUT _c _o < "$SVOOC_PARAM/status" 2>/dev/null
+        fi
+    fi
+
+    TEMP=$(num_or "$TEMP" 0)
+    VBAT=$(num_or "$VBAT" 0)
+    SOC=$(num_or "$SOC" 0)
+    CURR=$(num_or "$CURR" 0)
+    USB_VBUS=$(num_or "$USB_VBUS" 0)
+    IBUS=$(num_or "$IBUS" 0)
+    COOL=$(num_or "$COOL" 0)
+    FAST=$(num_or "$FAST" 0)
+    USB_ONLINE=$(num_or "$USB_ONLINE" 0)
+    AP_NTC=$(num_or "$AP_NTC" 0)
+    MTK_COOL_STATE=$(num_or "$MTK_COOL_STATE" 0)
+    CD_ACT=$(num_or "$CD_ACT" 0)
+    CD_VAL=$(num_or "$CD_VAL" 0)
+    CHG_VACT=$(num_or "$CHG_VACT" 0)
+    CHG_VVAL=$(num_or "$CHG_VVAL" 0)
+    VOOC_ING=$(num_or "$VOOC_ING" 0)
+    PPS_ING=$(num_or "$PPS_ING" 0)
+    SV_EN=$(num_or "$SV_EN" 0)
+    SV_READY=$(num_or "$SV_READY" 0)
+    SV_MIN=$(num_or "$SV_MIN" 0)
+    SV_MAX=$(num_or "$SV_MAX" 0)
+    SV_SMAX=$(num_or "$SV_SMAX" 0)
+    SV_IDX=$(num_or "$SV_IDX" -1)
+    SV_TEMP=$(num_or "$SV_TEMP" 0)
+    SV_OUT=$(num_or "$SV_OUT" 0)
+    SV_HOLD=$(num_or "$SV_HOLD" 12)
+    SV_HYST=$(num_or "$SV_HYST" 4)
+    SV_SLOPE=$(num_or "$SV_SLOPE" 15)
+    SV_SAFE=$(num_or "$SV_SAFE" 445)
+    SV_BTEMP=$(num_or "$SV_BTEMP" 480)
+    SV_SOC=$(num_or "$SV_SOC" 80)
+    SV_AP=$(num_or "$SV_AP" 620)
+    SV_LED=$(num_or "$SV_LED" 0)
+    SV_SMART=$(num_or "$SV_SMART" 1)
+
+    NEGO_PWR=$(cat /sys/class/oplus_chg/common/cpa_power 2>/dev/null)
+    if [ -z "$NEGO_PWR" ] || [ "$NEGO_PWR" = "0" ]; then
+        NEGO_PWR=$(cat /sys/class/oplus_chg/common/adapter_power 2>/dev/null)
+    fi
+    if [ -z "$NEGO_PWR" ] || [ "$NEGO_PWR" = "0" ]; then
+        NEGO_PWR=$(cat /sys/class/oplus_chg/common/ui_power 2>/dev/null)
+    fi
+    NEGO_PWR=$(num_or "$NEGO_PWR" 0)
+
+    printf '{"pid":"%s","injected":%s,"temp":%s,"vbat":%s,"soc":%s,"curr":%s,"vbus":%s,"ibus":%s,"nego_pwr":%s,"cool_down":%s,"fast_type":%s,"usb_online":%s,"usb_type":"%s","usb_sub":"%s","vooc_eff":"%s","wired_eff":"%s","has_default":%s,"has_hyper":%s,"mtk_supported":%s,"mtk_pid":"%s","mtk_injected":%s,"mtk_chg_disabled":%s,"ap_ntc":%s,"mtk_cooler_state":%s,"votable_supported":%s,"votable_writable":%s,"cd_force_active":%s,"cd_force_val":%s,"cd_eff":"%s","chg_vname":"%s","chg_force_active":%s,"chg_force_val":%s,"chg_eff":"%s","vooc_ing":%s,"pps_ing":%s,"vp_votes":"%s","vot_src":"%s","vot_items":"%s","sv_ko":%s,"sv_loaded":%s,"sv_en":%s,"sv_ready":%s,"sv_min":%s,"sv_max":%s,"sv_smax":%s,"sv_idx":%s,"sv_temp":%s,"sv_out":%s,"sv_steps":"%s","sv_hold":%s,"sv_hyst":%s,"sv_slope":%s,"sv_safe":%s,"sv_btemp":%s,"sv_soc":%s,"sv_ap":%s,"sv_led":%s,"sv_smart":%s}\n' \
+        "$PID" "$INJECTED" "$TEMP" "$VBAT" "$SOC" "$CURR" "$USB_VBUS" "$IBUS" "$NEGO_PWR" "$COOL" "$FAST" "$USB_ONLINE" "$USB_TYPE" "$USB_SUB" "${VOOC_EFF:-0}" "${WIRED_EFF:-0}" "$HAS_DEFAULT" "$HAS_HYPER" \
+        "$MTK_SUP" "$MTK_PID" "$MTK_INJ" "$MTK_DIS" "$AP_NTC" "$MTK_COOL_STATE" \
+        "$VOT_SUP" "$VOT_WR" "$CD_ACT" "$CD_VAL" "$CD_EFF" "$CHG_VNAME" "$CHG_VACT" "$CHG_VVAL" "$CHG_VEFF" \
+        "$VOOC_ING" "$PPS_ING" "$VP_VOTES" "$VOT_ACTIVE_SRC" "$VOT_ITEMS" \
+        "$SV_KO" "$SV_LOADED" "$SV_EN" "$SV_READY" "$SV_MIN" "$SV_MAX" "$SV_SMAX" "$SV_IDX" "$SV_TEMP" "$SV_OUT" \
+        "$SV_STEPS" "$SV_HOLD" "$SV_HYST" "$SV_SLOPE" "$SV_SAFE" "$SV_BTEMP" "$SV_SOC" "$SV_AP" "$SV_LED" "$SV_SMART"
+}

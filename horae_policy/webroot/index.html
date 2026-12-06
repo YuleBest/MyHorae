@@ -416,7 +416,8 @@
         <svg class="fold-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
       </summary>
       <div class="sys-fold-body">
-        <div style="display:flex;justify-content:flex-end;margin-bottom:8px">
+        <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <button class="sm tonal-primary" id="btnDiagCollect" onclick="runDiagCollect()">一键诊断并导出 .log</button>
           <button class="sm" onclick="runSelftest()">FIPS-197 自检</button>
         </div>
         <pre id="outLog" class="log-box">就绪</pre>

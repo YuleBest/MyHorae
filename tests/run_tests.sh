@@ -141,7 +141,9 @@ fi
 # ------------------------------------------------------------
 T5_ERR=0
 for req in "$MOD_DIR/webroot/index.html" "$MOD_DIR/webroot/assets/styles.css" "$MOD_DIR/webroot/assets/app.js" \
-           "$MOD_DIR/webroot/diag_collect.sh" "$MOD_DIR/webroot/features/svooc.sh" "$MOD_DIR/webroot/features/mtk_other.sh"; do
+           "$MOD_DIR/webroot/diag_collect.sh" "$MOD_DIR/webroot/features/charge_curve.sh" \
+           "$MOD_DIR/webroot/features/svooc.sh" "$MOD_DIR/webroot/features/mtk_other.sh" \
+           "$MOD_DIR/webroot/features/status.sh"; do
     if [ ! -s "$req" ]; then
         fail "T5 missing or empty required file: ${req#$REPO_ROOT/}"
         T5_ERR=1
@@ -153,7 +155,7 @@ if ! grep -q './assets/styles.css' "$MOD_DIR/webroot/index.html" || \
     T5_ERR=1
 fi
 if [ "$T5_ERR" -eq 0 ]; then
-    pass "T5 WebUI split assets & feature modules integrity verified"
+    pass "T5 WebUI split assets & all 4 feature modules integrity verified"
 fi
 
 # ------------------------------------------------------------
@@ -161,13 +163,33 @@ fi
 # ------------------------------------------------------------
 _usage=$(sh "$MOD_DIR/webroot/chg_ctl.sh" __invalid_cmd__ 2>&1 || true)
 case "$_usage" in
-    *"other_cpulimit_off"*"svooc_tune_apply"*)
-        pass "T6 chg_ctl.sh sources feature modules and dispatches cleanly"
+    *"other_cpulimit_off"*"svooc_tune_apply"*"diag"*)
+        pass "T6 chg_ctl.sh sources all feature modules and dispatches cleanly"
         ;;
     *)
         fail "T6 chg_ctl.sh dispatch smoke test failed: $_usage"
         ;;
 esac
+
+# ------------------------------------------------------------
+# T7: sanitize_name() 路径穿越与非法后缀拦截单测
+# ------------------------------------------------------------
+T7_RES=$(
+    . "$MOD_DIR/webroot/features/charge_curve.sh"
+    _ok=1
+    sanitize_name "charging_thermal_config_default.txt" || _ok=0
+    sanitize_name "charging_hyper_mode_config.txt" || _ok=0
+    sanitize_name "../etc/passwd" && _ok=0
+    sanitize_name "foo/bar.txt" && _ok=0
+    sanitize_name "evil.sh" && _ok=0
+    sanitize_name "" && _ok=0
+    echo "$_ok"
+)
+if [ "$T7_RES" = "1" ]; then
+    pass "T7 sanitize_name blocks path traversal and non-allowlisted extensions"
+else
+    fail "T7 sanitize_name validation failed"
+fi
 
 log_line "========================================"
 log_line "Summary: PASS=$PASS  FAIL=$FAIL"

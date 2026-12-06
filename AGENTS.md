@@ -14,6 +14,8 @@ MyHorae/
 ├── .github/workflows/build.yml      # 跨内核矩阵编译、静态检查与 Release 打包
 ├── svooc_tune_src/                  # SVOOC 温控微调内核模块 (C / GKI ARM64)
 ├── chg_rust/                        # Rust 侧原生工具源码
+├── tests/
+│   └── run_tests.sh                 # 离线自动化回归测试套件（接入 CI）
 └── horae_policy/                    # 最终打包的 KernelSU / Magisk / APatch 模块目录
     ├── module.prop
     ├── customize.sh                 # 安装脚本（权限初始化 + ownership.list 记录）
@@ -26,10 +28,13 @@ MyHorae/
         │   ├── styles.css           # WebUI 独立样式表
         │   └── app.js               # WebUI 独立交互逻辑
         ├── horae.sh                 # Horae 策略加密/读写控制脚本
-        ├── chg_ctl.sh               # 充电/温控统一 CLI 入口（保持向后兼容）
+        ├── diag_collect.sh          # 真机只读自动诊断与单文件 .log 打包工具
+        ├── chg_ctl.sh               # 轻量统一 CLI 分发入口（保持 100% 向后兼容）
         └── features/                # 按功能拆分的 Shell 子模块（由 chg_ctl.sh 加载）
+            ├── charge_curve.sh      # 充电曲线读写/还原与 charger 注入/重载
             ├── svooc.sh             # svooc_tune 加载、白名单配置解析、apply/reload
-            └── mtk_other.sh         # MTK thermal_core、OPLUS votable、FPSGO、cpulimit
+            ├── mtk_other.sh         # MTK thermal_core、OPLUS votable、FPSGO、cpulimit
+            └── status.sh            # 只读实时状态聚合（充电/温控/votable/svooc）
 ```
 
 ### 渐进式重构原则
