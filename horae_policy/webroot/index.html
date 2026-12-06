@@ -1174,6 +1174,66 @@ pre.log-box {
   cursor: pointer; user-select: none;
 }
 #paneCharging .dual-cell-toggle input { accent-color: var(--md-primary); width: 14px; height: 14px; margin: 0; }
+#paneCharging .chg-hero {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 14px; border-radius: 16px;
+  background: var(--glass-bg-sub);
+  border: 1px solid var(--glass-border-subtle);
+  box-shadow: var(--glass-shadow-sub);
+}
+#paneCharging .chg-hero-main { min-width: 0; flex: 1; }
+#paneCharging .chg-hero-pwr-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#paneCharging .chg-hero-pwr {
+  font-size: 27px; font-weight: 800; line-height: 1.1; letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums; color: var(--md-primary);
+}
+#paneCharging .chg-dual-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+  color: var(--md-on-surface-variant); background: var(--md-surface-container-highest);
+  cursor: pointer; user-select: none;
+}
+#paneCharging .chg-dual-pill input { accent-color: var(--md-primary); width: 12px; height: 12px; margin: 0; }
+#paneCharging .chg-hero-sub {
+  font-size: 11.5px; color: var(--md-on-surface-variant); margin-top: 5px;
+  font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#paneCharging .chg-hero-side {
+  text-align: right; flex-shrink: 0; padding-left: 12px;
+  border-left: 1px solid var(--glass-border-subtle);
+}
+#paneCharging .chg-hero-soc {
+  font-size: 20px; font-weight: 700; line-height: 1.15;
+  font-variant-numeric: tabular-nums; color: var(--md-on-surface);
+}
+#paneCharging .chg-hero-vbat {
+  font-size: 11.5px; color: var(--md-on-surface-variant); margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+#paneCharging .chg-diag-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  margin-top: 8px; padding: 8px 12px; border-radius: 12px;
+  background: var(--glass-bg-sub);
+  border: 1px solid var(--glass-border-subtle);
+  box-shadow: var(--glass-shadow-sub);
+  font-size: 12px;
+}
+#paneCharging .chg-temp-pair {
+  display: inline-flex; align-items: center; gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#paneCharging .chg-temp-item { display: inline-flex; align-items: baseline; gap: 4px; }
+#paneCharging .chg-temp-lbl { font-size: 11px; color: var(--md-on-surface-variant); }
+#paneCharging .chg-temp-val { font-size: 13px; font-weight: 700; }
+#paneCharging .chg-bottleneck {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  background: var(--md-surface-container-highest); color: var(--md-on-surface-variant);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#paneCharging .chg-bottleneck.ok { background: var(--chg-ok-bg); color: var(--chg-ok); }
+#paneCharging .chg-bottleneck.warn { background: var(--chg-warn-bg); color: var(--chg-warn); }
+#paneCharging .chg-bottleneck.err { background: var(--md-error-container); color: var(--md-error); }
 #paneCharging .metric-box {
   background: var(--glass-bg-sub);
   border: 1px solid var(--glass-border-subtle);
@@ -1183,8 +1243,10 @@ pre.log-box {
 }
 #paneCharging .metric-label { font-size: 10.5px; color: var(--md-on-surface-variant); }
 #paneCharging .metric-val { font-size: 15px; font-weight: 700; margin-top: 1px; font-variant-numeric: tabular-nums; }
-#paneCharging .chg-voter-row { margin-top: 6px; }
-#paneCharging .chg-voter-row .tele-val { font-size: 13.5px; }
+#paneCharging .chg-voter-row { margin-top: 4px; gap: 6px; }
+#paneCharging .chg-voter-row .tele-cell { padding: 7px 4px; min-height: 44px; display: flex; flex-direction: column; justify-content: center; }
+#paneCharging .chg-voter-row .tele-label { font-size: 10.5px; }
+#paneCharging .chg-voter-row .tele-val { font-size: 13px; margin-top: 2px; }
 #paneCharging .chg-voter-row .tele-cell.voter-min {
   background: var(--md-error-container);
   border-color: var(--md-error);
@@ -2295,39 +2357,49 @@ html[data-theme="dark"] .mode-slider {
   <div id="paneCharging" class="tab-pane">
     <div class="md-card" style="padding:14px 16px">
       <div class="card-hdr" style="margin-bottom:10px;gap:8px">
-        <div style="min-width:0">
-          <div class="card-title" style="font-size:15.5px;display:flex;align-items:center;gap:6px">
-            <span>实时充电状态</span>
-            <span class="badge-tonal" id="chgInjectBadge" style="font-size:10px;padding:1px 7px">检测中</span>
+        <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap">
+          <span class="card-title" style="font-size:15.5px">实时充电状态</span>
+          <span class="badge-tonal" id="chgMProto" style="font-size:10.5px;padding:2px 8px">--</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
+          <span class="text-btn" style="color:#e53935 !important;font-weight:600;font-size:12px" onclick="openChgTipModal()">调参提示</span>
+          <span class="text-btn" style="font-size:12px" onclick="chgRefreshStatus()">刷新</span>
+        </div>
+      </div>
+
+      <div class="chg-hero">
+        <div class="chg-hero-main">
+          <div class="chg-hero-pwr-row">
+            <span class="chg-hero-pwr" id="chgMPower">-- W</span>
+            <label class="chg-dual-pill" title="双电芯机型勾选用 2× 换算总功率">
+              <input type="checkbox" id="chgChkDualCell" onchange="chgToggleDualCell(this.checked)">
+              <span>双电芯</span>
+            </label>
           </div>
-          <div style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:2px">单进程无挂载注入 · /data/oplus_lib/</div>
+          <div class="chg-hero-sub" id="chgHeroSub">电芯 <span id="chgMCurr">-- A</span><span id="chgMIbus"></span></div>
         </div>
-        <label class="md-switch" title="切换后点击右下角「部署」生效（开启=注入自定义曲线，关闭=重启充电服务且不注入）">
-          <input type="checkbox" id="chgEnableSwitch" onchange="onChgEnableToggle(this)">
-          <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
-        </label>
-      </div>
-      <div class="telemetry-grid" style="grid-template-columns:repeat(4,1fr)">
-        <div class="tele-cell">
-          <div class="tele-label">电池温度</div>
-          <div class="tele-val" id="chgMTemp">-- °C</div>
-        </div>
-        <div class="tele-cell">
-          <div class="tele-label">实时功率</div>
-          <div class="tele-val" id="chgMPower">-- W</div>
-        </div>
-        <div class="tele-cell">
-          <div class="tele-label">实时电流(电池)</div>
-          <div class="tele-val" id="chgMCurr">-- A</div>
-          <div id="chgMIbus" style="font-size:10px;color:var(--md-on-surface-variant);margin-top:2px;display:none"></div>
-        </div>
-        <div class="tele-cell">
-          <div class="tele-label">充电协议</div>
-          <div class="tele-val" id="chgMProto">--</div>
+        <div class="chg-hero-side">
+          <div class="chg-hero-soc" id="chgMSoc">--%</div>
+          <div class="chg-hero-vbat" id="chgMVbat">-- V</div>
         </div>
       </div>
-      <div id="chgVoterHeader" style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;margin-bottom:4px;font-size:11px;color:var(--md-on-surface-variant)">
-        <span style="font-weight:600">限流投票 <span id="chgVoterSrcTag" style="font-weight:400;opacity:0.8"></span></span>
+
+      <div class="chg-diag-strip">
+        <div class="chg-temp-pair">
+          <span class="chg-temp-item">
+            <span class="chg-temp-lbl">电池</span>
+            <span class="chg-temp-val" id="chgMTemp">--°C</span>
+          </span>
+          <span class="chg-temp-item" id="chgMShellWrap" style="display:none">
+            <span class="chg-temp-lbl">壳温</span>
+            <span class="chg-temp-val" id="chgMShellTemp">--°C</span>
+          </span>
+        </div>
+        <span class="chg-bottleneck" id="chgBottleneckPill">等待检测</span>
+      </div>
+
+      <div id="chgVoterHeader" style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;margin-bottom:3px;font-size:11px;color:var(--md-on-surface-variant)">
+        <span style="font-weight:600">限流明细 <span id="chgVoterSrcTag" style="font-weight:400;opacity:0.8"></span></span>
         <span style="opacity:0.75">最低生效项标红</span>
       </div>
       <div class="telemetry-grid chg-voter-row" id="chgVoterRow" style="grid-template-columns:repeat(4,1fr);margin-top:0">
@@ -2340,22 +2412,12 @@ html[data-theme="dark"] .mode-slider {
           <div class="tele-val">--</div>
         </div>
         <div class="tele-cell">
-          <div class="tele-label">温区限流</div>
+          <div class="tele-label">电池温度</div>
           <div class="tele-val">--</div>
         </div>
         <div class="tele-cell">
           <div class="tele-label">满电限流</div>
           <div class="tele-val">--</div>
-        </div>
-      </div>
-      <div class="tele-footer">
-        <label class="dual-cell-toggle">
-          <input type="checkbox" id="chgChkDualCell" onchange="chgToggleDualCell(this.checked)">
-          <span>双电芯功率</span>
-        </label>
-        <div style="display:flex;align-items:center;gap:12px">
-          <span class="text-btn" style="color:#e53935 !important;font-weight:600" onclick="openChgTipModal()">调参提示</span>
-          <span class="text-btn" onclick="chgRefreshStatus()">刷新状态</span>
         </div>
       </div>
     </div>
@@ -2443,8 +2505,21 @@ html[data-theme="dark"] .mode-slider {
     </div>
 
     <div class="md-card">
-      <div class="card-hdr" style="gap:8px">
-        <span class="card-title">充电温控曲线</span>
+      <div class="card-hdr" style="margin-bottom:8px;gap:8px">
+        <div style="min-width:0">
+          <div class="card-title" style="font-size:15px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span>自定义充电温控曲线</span>
+            <span class="badge-tonal" id="chgInjectBadge" style="font-size:10px;padding:1px 7px">检测中</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--md-on-surface-variant);margin-top:2px">单进程无挂载注入 · /data/oplus_lib/</div>
+        </div>
+        <label class="md-switch" title="切换后点击右下角「部署」生效（开启=注入自定义曲线，关闭=重启充电服务且不注入）">
+          <input type="checkbox" id="chgEnableSwitch" onchange="onChgEnableToggle(this)">
+          <span class="md-switch-track"><span class="md-switch-thumb"></span></span>
+        </label>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
+        <span style="font-size:12px;color:var(--md-on-surface-variant)">配置数据源</span>
         <div class="md-seg-switch" title="点击切换当前自定义配置或原厂基准配置">
           <button class="md-seg-opt active" id="chgBtnSrcCurrent" onclick="chgReloadSource('current')">
             <span class="seg-dot"></span>
@@ -4658,6 +4733,7 @@ function chgFormatProtocol(s) {
 function chgRenderMetrics() {
   if (!chgLastStatus) return;
   const vbat = Number(chgLastStatus.vbat) || 0;
+  const soc = Number(chgLastStatus.soc);
   const curr = Number(chgLastStatus.curr) || 0;
   const tempC = chgLiveTempDeci / 10;
   const currA = curr / 1000;
@@ -4665,16 +4741,44 @@ function chgRenderMetrics() {
   const online = Number(chgLastStatus.usb_online) !== 0;
 
   const tempEl = $('chgMTemp');
-  tempEl.textContent = tempC.toFixed(1) + ' °C';
-  tempEl.style.color = tempC >= 45 ? 'var(--md-error)' : tempC >= 39 ? 'var(--md-warn)' : 'var(--md-primary)';
+  if (tempEl) {
+    tempEl.textContent = tempC.toFixed(1) + '°C';
+    tempEl.style.color = tempC >= 45 ? 'var(--md-error)' : tempC >= 39 ? 'var(--md-warn)' : 'var(--md-primary)';
+  }
+
+  const shellWrap = $('chgMShellWrap');
+  const shellEl = $('chgMShellTemp');
+  if (shellWrap && shellEl) {
+    let shC = 0;
+    const svT = Number(chgLastStatus.sv_temp) || 0;
+    if (svT > 0 && svT < 900) {
+      shC = svT / 10;
+    } else {
+      const hEl = $('liveTemp');
+      const m = hEl && hEl.textContent ? hEl.textContent.match(/([\d.]+)/) : null;
+      if (m) shC = parseFloat(m[1]) || 0;
+    }
+    if (shC > 0) {
+      shellEl.textContent = shC.toFixed(1) + '°C';
+      shellEl.style.color = shC >= 45 ? 'var(--md-error)' : shC >= 41 ? 'var(--md-warn)' : 'var(--md-primary)';
+      shellWrap.style.display = 'inline-flex';
+    } else {
+      shellWrap.style.display = 'none';
+    }
+  }
 
   const pwrEl = $('chgMPower');
-  pwrEl.textContent = watts.toFixed(1) + ' W';
-  pwrEl.style.color = online ? 'var(--md-primary)' : 'var(--md-warn)';
+  if (pwrEl) {
+    pwrEl.textContent = watts.toFixed(1) + ' W';
+    pwrEl.style.color = online ? 'var(--md-primary)' : 'var(--md-on-surface-variant)';
+  }
 
   const currEl = $('chgMCurr');
-  currEl.textContent = currA.toFixed(2) + ' A';
-  currEl.style.color = online ? 'var(--md-primary)' : 'var(--md-warn)';
+  if (currEl) {
+    currEl.textContent = (online ? Math.abs(currA) : currA).toFixed(2) + 'A';
+    currEl.style.color = online ? 'var(--md-on-surface)' : 'var(--md-warn)';
+    currEl.style.fontWeight = '600';
+  }
 
   const ibusEl = $('chgMIbus');
   if (ibusEl) {
@@ -4682,19 +4786,25 @@ function chgRenderMetrics() {
     const vbus = Number(chgLastStatus.vbus) || 0;
     if (online && (ibus > 0 || vbus > 0)) {
       const parts = [];
-      if (ibus > 0) parts.push('输入 ' + (ibus / 1000).toFixed(2) + ' A');
-      if (vbus > 0) parts.push((vbus / 1000).toFixed(1) + 'V');
-      ibusEl.textContent = parts.join(' @ ');
-      ibusEl.style.display = 'block';
+      if (vbus > 0) parts.push((vbus / 1000).toFixed(2) + 'V');
+      if (ibus > 0) parts.push((ibus / 1000).toFixed(2) + 'A');
+      ibusEl.textContent = ' · 输入 ' + parts.join(' / ');
+      ibusEl.style.display = 'inline';
     } else {
+      ibusEl.textContent = '';
       ibusEl.style.display = 'none';
     }
   }
 
+  const socEl = $('chgMSoc');
+  if (socEl) socEl.textContent = Number.isFinite(soc) && soc >= 0 ? (soc + '%') : '--%';
+  const vbatEl = $('chgMVbat');
+  if (vbatEl) vbatEl.textContent = vbat > 0 ? ((vbat / 1000).toFixed(2) + ' V') : '-- V';
+
   const protoEl = $('chgMProto');
   if (protoEl) {
     protoEl.textContent = chgFormatProtocol(chgLastStatus);
-    protoEl.style.color = online ? 'var(--md-primary)' : 'var(--md-warn)';
+    protoEl.style.color = online ? 'var(--md-primary)' : 'var(--md-on-surface-variant)';
   }
   chgRenderVoters(chgLastStatus);
 }
@@ -4721,10 +4831,14 @@ const CHG_VOTER_LABEL_MAP = {
 function chgRenderVoters(s) {
   const row = $('chgVoterRow');
   const srcTag = $('chgVoterSrcTag');
+  const pill = $('chgBottleneckPill');
   if (!row || !s) return;
   const online = Number(s.usb_online) !== 0;
+  const vbatV = (Number(s.vbat) || 0) / 1000;
   let items = [];
   let srcLabel = '';
+  let diagText = online ? '快充正常' : '未连接充电器';
+  let diagCls = online ? 'ok' : '';
 
   if (online && s.vp_votes && String(s.vp_votes).includes(',')) {
     const parts = String(s.vp_votes).split(',').map(Number);
@@ -4737,6 +4851,30 @@ function chgRenderVoters(s) {
         { label: '电池温度', ma: tempC * 100, text: tempC > 0 ? (tempC / 10).toFixed(1) + ' A' : '--' },
         { label: '满电限流', ma: fullC > 0 ? fullC * 100 : Infinity, text: fullC > 0 ? (fullC / 10).toFixed(1) + ' A' : '不限' },
       ];
+      const eff = Math.min(
+        maxC > 0 ? maxC : Infinity,
+        apC > 0 ? apC : Infinity,
+        tempC > 0 ? tempC : Infinity,
+        fullC > 0 ? fullC : Infinity
+      );
+      if (fullC > 0 && fullC <= eff) {
+        diagText = (vbatV >= 4.4 ? '满电电压保护 ' : '满电/壳温限流 ') + (fullC / 10).toFixed(1) + 'A';
+        diagCls = 'warn';
+      } else if (apC > 0 && apC <= eff) {
+        if (Number(s.sv_ready) === 1 && Number(s.sv_en) === 1) {
+          diagText = '内核阶梯接管 ' + (apC / 10).toFixed(1) + 'A';
+          diagCls = 'ok';
+        } else {
+          diagText = '受限于上层温控 ' + (apC / 10).toFixed(1) + 'A';
+          diagCls = 'err';
+        }
+      } else if (maxC > 0 && maxC <= eff) {
+        diagText = (vbatV >= 4.4 ? '高电压降档 ' : '电芯曲线上限 ') + (maxC / 10).toFixed(1) + 'A';
+        diagCls = 'warn';
+      } else if (tempC > 0 && tempC <= eff) {
+        diagText = '受限于电池温区 ' + (tempC / 10).toFixed(1) + 'A';
+        diagCls = 'err';
+      }
     }
   }
 
@@ -4759,18 +4897,32 @@ function chgRenderVoters(s) {
         text: valid ? (v >= 100 ? (v / 1000).toFixed(2).replace(/\.?0+$/, '') + ' A' : String(v)) : '--',
       };
     });
+    if (online && items.length > 0) {
+      let minIt = null;
+      for (const it of items) {
+        if (Number.isFinite(it.ma) && (!minIt || it.ma < minIt.ma)) minIt = it;
+      }
+      if (minIt) {
+        diagText = '受限于 ' + minIt.label + ' ' + minIt.text;
+        diagCls = (minIt.ma <= 1500) ? 'err' : 'warn';
+      }
+    }
   }
   if (srcTag) srcTag.textContent = srcLabel;
+  if (pill) {
+    pill.textContent = diagText;
+    pill.className = 'chg-bottleneck' + (diagCls ? (' ' + diagCls) : '');
+  }
 
   if (!online && items.length === 0) {
     row.style.gridTemplateColumns = '1fr';
-    row.innerHTML = '<div class="tele-cell"><div class="tele-label">投票限流</div><div class="tele-val" style="color:var(--md-on-surface-variant)">未连接充电器</div></div>';
+    row.innerHTML = '<div class="tele-cell"><div class="tele-label">限流明细</div><div class="tele-val" style="color:var(--md-on-surface-variant)">未连接充电器</div></div>';
     return;
   }
 
   if (items.length === 0) {
     row.style.gridTemplateColumns = '1fr';
-    row.innerHTML = '<div class="tele-cell"><div class="tele-label">投票限流</div><div class="tele-val">--</div></div>';
+    row.innerHTML = '<div class="tele-cell"><div class="tele-label">限流明细</div><div class="tele-val">--</div></div>';
     return;
   }
 
