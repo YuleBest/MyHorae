@@ -1571,7 +1571,7 @@ body.has-wallpaper::before {
   opacity: 0.22;
 }
 
-/* 2. Sticky Top Bar — Liquid Glass overlap tier */
+/* 2. Sticky Top Bar — Lightweight Liquid Glass */
 .top-app-bar {
   position: sticky;
   top: 0;
@@ -1580,8 +1580,8 @@ body.has-wallpaper::before {
   background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
   border-bottom: 1px solid var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-rim-top), inset 0 -1px 0 var(--glass-rim-bottom);
-  backdrop-filter: blur(22px) saturate(185%);
-  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
 }
 .app-bar-title h1 {
   font-size: 19px;
@@ -1595,29 +1595,28 @@ body.has-wallpaper::before {
   font-variant-numeric: tabular-nums;
 }
 
-/* 3. Full Liquid Glass Content Cards (.md-card / .tz-card) */
+/* 3. Single-Pass Liquid Glass Content Cards (no nested backdrop-filter, smooth on Dimensity 8100) */
 .md-card,
 .tz-card {
   position: relative;
-  background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom)) !important;
+  contain: layout style;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.56), rgba(246, 248, 252, 0.42)) !important;
   border: 1px solid var(--glass-border) !important;
   border-radius: var(--r-panel) !important;
   box-shadow:
-    var(--glass-shadow),
+    0 8px 24px rgba(30, 33, 45, 0.08),
     inset 0 1px 0 var(--glass-rim-top),
-    inset 0 0 0 1px var(--glass-rim-hairline),
     inset 0 -1px 0 var(--glass-rim-bottom) !important;
-  backdrop-filter: blur(20px) saturate(185%);
-  -webkit-backdrop-filter: blur(20px) saturate(185%);
-  transition: transform 0.22s var(--ease-spring), box-shadow 0.22s var(--ease-out-quart), background 0.2s;
-}
-html[data-theme="light"] .md-card,
-html[data-theme="light"] .tz-card {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.44), rgba(246, 248, 252, 0.28)) !important;
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
 }
 html[data-theme="dark"] .md-card,
 html[data-theme="dark"] .tz-card {
-  background: linear-gradient(180deg, rgba(36, 36, 42, 0.46), rgba(22, 22, 28, 0.34)) !important;
+  background: linear-gradient(180deg, rgba(36, 36, 42, 0.58), rgba(22, 22, 28, 0.46)) !important;
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 var(--glass-rim-top),
+    inset 0 -1px 0 var(--glass-rim-bottom) !important;
 }
 .card-title,
 .tz-card-name {
@@ -1630,25 +1629,25 @@ html[data-theme="dark"] .tz-card {
   line-height: 1.55;
 }
 
-/* Inner glass wells & rows: translucent glass chips, no muddy opaque boxes */
+/* Inner glass wells & rows: translucent fill + specular rim, ZERO nested backdrop-filter */
 .tele-cell,
 .sensor-item,
 .tz-coeff-cell,
 .slider-box {
-  background: rgba(255, 255, 255, 0.26) !important;
-  border: 1px solid rgba(255, 255, 255, 0.42) !important;
+  background: rgba(255, 255, 255, 0.32) !important;
+  border: 1px solid rgba(255, 255, 255, 0.48) !important;
   border-radius: var(--r-thumb) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55) !important;
-  backdrop-filter: blur(8px) saturate(140%) !important;
-  -webkit-backdrop-filter: blur(8px) saturate(140%) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.58) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 html[data-theme="dark"] .tele-cell,
 html[data-theme="dark"] .sensor-item,
 html[data-theme="dark"] .tz-coeff-cell,
 html[data-theme="dark"] .slider-box {
-  background: rgba(255, 255, 255, 0.06) !important;
+  background: rgba(255, 255, 255, 0.065) !important;
   border: 1px solid rgba(255, 255, 255, 0.11) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15) !important;
 }
 .tele-val,
 .sensor-val,
@@ -1686,18 +1685,18 @@ html[data-theme="dark"] .slider-box {
   border-top-color: transparent !important;
 }
 
-/* Inputs & Sliders — translucent glass wells */
+/* Inputs & Sliders — translucent glass wells (zero backdrop-filter) */
 .num-input,
 .step-in,
 .coeff-in,
 .proto-select {
-  background: rgba(255, 255, 255, 0.34) !important;
-  border: 1px solid rgba(255, 255, 255, 0.48) !important;
+  background: rgba(255, 255, 255, 0.42) !important;
+  border: 1px solid rgba(255, 255, 255, 0.52) !important;
   border-radius: 10px !important;
   color: var(--text) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55) !important;
   font-family: var(--font);
-  transition: border-color 0.16s var(--ease-out-quart), box-shadow 0.16s var(--ease-out-quart), background 0.16s;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 html[data-theme="dark"] .num-input,
 html[data-theme="dark"] .step-in,
@@ -1705,7 +1704,7 @@ html[data-theme="dark"] .coeff-in,
 html[data-theme="dark"] .proto-select {
   background: rgba(255, 255, 255, 0.08) !important;
   border: 1px solid rgba(255, 255, 255, 0.14) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
 }
 .num-input:focus,
 .step-in:focus,
@@ -1720,23 +1719,21 @@ input[type="checkbox"],
   accent-color: var(--accent);
 }
 
-/* 4. Buttons, Chips & Apple Segmented Pills — Liquid Glass (Monet --seed-h reactive) */
+/* 4. Buttons, Chips & Segmented Pills — Translucent Glass (Monet --seed-h reactive, zero nested blur) */
 button {
   border-radius: var(--r-pill);
   font-family: var(--font);
   font-weight: 600;
   letter-spacing: -0.01em;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0.22));
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.52), rgba(255, 255, 255, 0.30));
   color: var(--accent-link);
   border: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 var(--glass-rim-top), 0 2px 8px rgba(0, 0, 0, 0.05);
-  backdrop-filter: blur(10px) saturate(140%);
-  -webkit-backdrop-filter: blur(10px) saturate(140%);
-  transition: transform 0.16s var(--ease-out-quart), opacity 0.16s, background 0.16s, color 0.16s;
+  box-shadow: inset 0 1px 0 var(--glass-rim-top);
+  transition: transform 0.14s var(--ease-out-quart), opacity 0.14s;
 }
 html[data-theme="dark"] button {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.06));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 2px 10px rgba(0, 0, 0, 0.25);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.07));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 button:active {
   transform: scale(0.95);
@@ -1744,12 +1741,12 @@ button:active {
 button.filled {
   background: linear-gradient(
     155deg,
-    hsla(var(--seed-h), 92%, 48%, 0.84),
-    hsla(calc(var(--seed-h) + 24), 84%, 52%, 0.78)
+    hsla(var(--seed-h), 92%, 48%, 0.88),
+    hsla(calc(var(--seed-h) + 24), 84%, 52%, 0.82)
   );
   color: #ffffff;
   border-color: rgba(255, 255, 255, 0.36);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 6px 18px hsla(var(--seed-h), 85%, 45%, 0.26);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52), 0 4px 14px hsla(var(--seed-h), 85%, 45%, 0.24);
 }
 button.tonal-primary {
   background: linear-gradient(
@@ -1761,7 +1758,7 @@ button.tonal-primary {
   border-color: hsla(var(--seed-h), 70%, 55%, 0.30);
 }
 button.outlined {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
   border: 1px solid hsla(var(--seed-h), 45%, 52%, 0.34);
   color: var(--accent-link);
 }
@@ -1779,18 +1776,14 @@ button.icon-btn {
   border-radius: var(--r-pill) !important;
   border: 1px solid var(--glass-border);
   box-shadow: inset 0 1px 0 var(--glass-rim-top);
-  backdrop-filter: blur(8px) saturate(140%);
-  -webkit-backdrop-filter: blur(8px) saturate(140%);
   font-weight: 600;
 }
 .md-seg-switch,
 .mode-slider {
   border-radius: var(--r-pill) !important;
-  background: rgba(255, 255, 255, 0.24) !important;
+  background: rgba(255, 255, 255, 0.28) !important;
   border: 1px solid var(--glass-border) !important;
   box-shadow: inset 0 1px 0 var(--glass-rim-top) !important;
-  backdrop-filter: blur(10px) saturate(150%) !important;
-  -webkit-backdrop-filter: blur(10px) saturate(150%) !important;
   padding: 3px !important;
 }
 html[data-theme="dark"] .md-seg-switch,
@@ -1803,7 +1796,6 @@ html[data-theme="dark"] .mode-slider {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
-  backdrop-filter: none !important;
   color: var(--text-2);
   font-weight: 600;
 }
@@ -1821,7 +1813,7 @@ html[data-theme="dark"] .mode-slider {
   border-radius: var(--r-pill) !important;
   background: var(--track) !important;
   border: 1px solid var(--hairline) !important;
-  transition: background-color 0.24s var(--ease-spring) !important;
+  transition: background-color 0.22s var(--ease-spring) !important;
 }
 .md-switch-thumb {
   width: 24px !important;
@@ -1830,8 +1822,8 @@ html[data-theme="dark"] .mode-slider {
   left: 2px !important;
   border-radius: 50% !important;
   background: #ffffff !important;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22), 0 0 1px rgba(0, 0, 0, 0.10) !important;
-  transition: transform 0.26s var(--ease-spring) !important;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.22) !important;
+  transition: transform 0.24s var(--ease-spring) !important;
 }
 .md-switch input:checked + .md-switch-track {
   background: var(--accent) !important;
@@ -1842,43 +1834,18 @@ html[data-theme="dark"] .mode-slider {
   background: #ffffff !important;
 }
 
-/* 6. Floating Bottom Navigation Dock — True Liquid Glass + SVG Refraction */
-.md-navbar {
-  border-radius: var(--r-pill);
-  background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
-  border: 1px solid var(--glass-border);
-  box-shadow:
-    var(--glass-shadow),
-    inset 0 1px 0 var(--glass-rim-top),
-    inset 0 0 0 1px var(--glass-rim-hairline),
-    inset 0 -1px 0 var(--glass-rim-bottom);
-  backdrop-filter: blur(18px) saturate(180%);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-}
-.md-navbar::before {
-  display: none;
-}
-.md-nav-pill {
-  background: hsla(var(--seed-h), 55%, 94%, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.68);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  transition: transform 0.38s var(--ease-spring), background 0.2s, box-shadow 0.2s;
-}
-html[data-theme="dark"] .md-nav-pill {
-  background: hsla(var(--seed-h), 55%, 52%, 0.22);
-  border-color: hsla(var(--seed-h), 60%, 70%, 0.24);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.24);
-}
+/* 6. Bottom Navigation Dock: keep original .md-navbar / .md-nav-pill / .md-nav-item untouched */
 .md-nav-item {
   background: transparent !important;
   border: none !important;
-  color: var(--text-2);
+  box-shadow: none !important;
+  color: var(--md-on-surface-variant);
 }
 .md-nav-item.active {
   color: var(--accent-link);
 }
 
-/* 7. Floating Deploy CTA FAB — Branded Liquid Glass (Monet-reactive) */
+/* 7. Floating Deploy CTA FAB — Lightweight Liquid Glass */
 .md-efab {
   height: 50px;
   padding: 0 20px;
@@ -6118,247 +6085,6 @@ function chgStopPolling() {
   }
 }
 
-/* ==================== Liquid Glass SVG Refraction Engine ====================
- * Field formulas transcribed from dashersw/liquid-glass-js (MIT, © 2025 Armagan Amcalar)
- * via liquid-glass skill references/refraction.md. Chromium-only progressive enhancement.
- */
-(function initLiquidGlassRefraction() {
-  const isChromium = (() => {
-    const brands = navigator.userAgentData && navigator.userAgentData.brands;
-    if (Array.isArray(brands)) {
-      return brands.some(b => /Chrom(e|ium)|Edge|Android WebView/i.test(b.brand));
-    }
-    return /Chrome\//.test(navigator.userAgent);
-  })();
-  if (!isChromium) return;
-
-  const PRESET = {
-    edgeIntensity: 0.015,
-    rimIntensity: 0.028,
-    baseIntensity: 0.05,
-    edgeDistance: 0.5,
-    rimDistance: 1.7,
-    baseDistance: 0.2,
-    cornerBoost: 0.06,
-    rippleEffect: 0.26,
-    blurRadius: 2,
-    warp: false,
-  };
-  const SUPERSAMPLE = 2;
-  const MAX_MAP_EDGE = 1400;
-  const BLUR_STD_PER_RADIUS = 0.35;
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-
-  let defsEl = null;
-  let seq = 0;
-  const filterCache = new Map();
-  const elKey = new WeakMap();
-
-  function ensureDefs() {
-    if (defsEl && defsEl.isConnected) return defsEl;
-    const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.style.cssText = 'position:fixed;width:0;height:0;pointer-events:none;overflow:hidden;';
-    defsEl = document.createElementNS(SVG_NS, 'defs');
-    svg.appendChild(defsEl);
-    document.body.appendChild(svg);
-    filterCache.clear();
-    return defsEl;
-  }
-
-  function resolveRadius(el, w, h) {
-    const raw = getComputedStyle(el).borderTopLeftRadius || '0px';
-    const minDim = Math.min(w, h);
-    let r = parseFloat(raw) || 0;
-    if (raw.includes('%')) r = (r / 100) * minDim;
-    return Math.min(Math.max(r, 0), minDim / 2);
-  }
-
-  function bakeFilter(w, h, r, pageW, pageH) {
-    const key = `${w}x${h}r${r}p${pageW}x${pageH}`;
-    const existing = filterCache.get(key);
-    if (existing && existing.node.isConnected) {
-      existing.refs++;
-      return existing;
-    }
-
-    const factor = Math.max(0.25, Math.min(SUPERSAMPLE, MAX_MAP_EDGE / Math.max(w, h, 1)));
-    const cw = Math.max(2, Math.round(w * factor));
-    const ch = Math.max(2, Math.round(h * factor));
-    const dxBuf = new Float32Array(cw * ch);
-    const dyBuf = new Float32Array(cw * ch);
-    const halfW = w / 2, halfH = h / 2, minDim = Math.min(w, h);
-    let maxAbs = 0;
-
-    for (let y = 0; y < ch; y++) {
-      const cy = (y + 0.5) / ch;
-      const py = cy * h;
-      const ty = Math.abs(py - halfH) - (halfH - r);
-      const ny0 = cy - 0.5;
-      for (let x = 0; x < cw; x++) {
-        const cx = (x + 0.5) / cw;
-        const px = cx * w;
-        const tx = Math.abs(px - halfW) - (halfW - r);
-        const sdf = Math.hypot(Math.max(tx, 0), Math.max(ty, 0)) + Math.min(Math.max(tx, ty), 0) - r;
-        const distPx = Math.max(-sdf, 0);
-
-        const edgeFall = Math.exp(-distPx * PRESET.edgeDistance);
-        const rimFall = Math.exp(-distPx * PRESET.rimDistance);
-        const total = edgeFall * PRESET.edgeIntensity + rimFall * PRESET.rimIntensity;
-
-        const nx0 = cx - 0.5;
-        const len = Math.hypot(nx0, ny0) || 1;
-        const nx = nx0 / len, ny = ny0 / len;
-        const cornerDist = Math.max(Math.min(cx, 1 - cx), Math.min(cy, 1 - cy)) * minDim;
-        const corner = Math.exp(-cornerDist * 0.3) * PRESET.cornerBoost;
-        const ripple = Math.sin((distPx / (minDim || 1)) * 25) * PRESET.rippleEffect * rimFall;
-
-        const fx = (nx * (total + corner) - ny * ripple) * pageW;
-        const fy = (ny * (total + corner) + nx * ripple) * pageH;
-        const idx = y * cw + x;
-        dxBuf[idx] = fx;
-        dyBuf[idx] = fy;
-        const a = Math.max(Math.abs(fx), Math.abs(fy));
-        if (a > maxAbs) maxAbs = a;
-      }
-    }
-
-    const scale = Math.max(maxAbs * 2, 1e-4);
-    const bias = scale * (128 / 255 - 0.5);
-    const canvas = document.createElement('canvas');
-    canvas.width = cw;
-    canvas.height = ch;
-    const ctx = canvas.getContext('2d');
-    const img = ctx.createImageData(cw, ch);
-    const data = img.data;
-    for (let i = 0; i < cw * ch; i++) {
-      const p = i * 4;
-      data[p] = Math.max(0, Math.min(255, Math.round(255 * (0.5 + (dxBuf[i] - bias) / scale))));
-      data[p + 1] = Math.max(0, Math.min(255, Math.round(255 * (0.5 + (dyBuf[i] - bias) / scale))));
-      data[p + 2] = 128;
-      data[p + 3] = 255;
-    }
-    ctx.putImageData(img, 0, 0);
-
-    const id = 'lg-refract-' + (++seq);
-    const blurStd = PRESET.blurRadius * BLUR_STD_PER_RADIUS;
-    const margin = Math.ceil(scale / 2 + 3 * blurStd);
-    const filter = document.createElementNS(SVG_NS, 'filter');
-    filter.setAttribute('id', id);
-    filter.setAttribute('filterUnits', 'userSpaceOnUse');
-    filter.setAttribute('color-interpolation-filters', 'sRGB');
-    filter.setAttribute('x', String(-margin));
-    filter.setAttribute('y', String(-margin));
-    filter.setAttribute('width', String(w + margin * 2));
-    filter.setAttribute('height', String(h + margin * 2));
-
-    const feImg = document.createElementNS(SVG_NS, 'feImage');
-    feImg.setAttribute('href', canvas.toDataURL('image/png'));
-    feImg.setAttribute('x', '0');
-    feImg.setAttribute('y', '0');
-    feImg.setAttribute('width', String(w));
-    feImg.setAttribute('height', String(h));
-    feImg.setAttribute('preserveAspectRatio', 'none');
-    feImg.setAttribute('result', 'map');
-
-    const feDisp = document.createElementNS(SVG_NS, 'feDisplacementMap');
-    feDisp.setAttribute('in', 'SourceGraphic');
-    feDisp.setAttribute('in2', 'map');
-    feDisp.setAttribute('scale', scale.toFixed(4));
-    feDisp.setAttribute('xChannelSelector', 'R');
-    feDisp.setAttribute('yChannelSelector', 'G');
-    feDisp.setAttribute('result', 'refracted');
-
-    const feBlur = document.createElementNS(SVG_NS, 'feGaussianBlur');
-    feBlur.setAttribute('in', 'refracted');
-    feBlur.setAttribute('stdDeviation', blurStd.toFixed(3));
-
-    filter.appendChild(feImg);
-    filter.appendChild(feDisp);
-    filter.appendChild(feBlur);
-    ensureDefs().appendChild(filter);
-
-    const entry = { id, key, node: filter, refs: 1 };
-    filterCache.set(key, entry);
-    return entry;
-  }
-
-  function releaseKey(key) {
-    const entry = filterCache.get(key);
-    if (!entry) return;
-    entry.refs--;
-    if (entry.refs <= 0) {
-      entry.node.remove();
-      filterCache.delete(key);
-    }
-  }
-
-  const targets = [];
-  let rafId = 0;
-
-  function applyOne(el) {
-    const rect = el.getBoundingClientRect();
-    const w = Math.round(rect.width);
-    const h = Math.round(rect.height);
-    if (w < 8 || h < 8) return;
-    const r = Math.round(resolveRadius(el, w, h));
-    const pageW = Math.round(window.innerWidth || 360);
-    const pageH = Math.round(window.innerHeight || 800);
-    const prevKey = elKey.get(el);
-    const nextKey = `${w}x${h}r${r}p${pageW}x${pageH}`;
-    if (prevKey === nextKey) {
-      const cached = filterCache.get(prevKey);
-      if (cached && cached.node.isConnected) return;
-    }
-    const entry = bakeFilter(w, h, r, pageW, pageH);
-    if (prevKey && prevKey !== entry.key) releaseKey(prevKey);
-    elKey.set(el, entry.key);
-    el.style.backdropFilter = `url(#${entry.id}) saturate(165%)`;
-    el.style.webkitBackdropFilter = `url(#${entry.id}) saturate(165%)`;
-  }
-
-  function scheduleAll() {
-    if (rafId) return;
-    rafId = requestAnimationFrame(() => {
-      rafId = 0;
-      targets.forEach(applyOne);
-    });
-  }
-
-  function boot() {
-    const sel = '.top-app-bar, .md-navbar, .md-efab, .md-card, .tz-card';
-    const seen = new WeakSet();
-    const ro = new ResizeObserver(scheduleAll);
-    function scan(root) {
-      if (!root || !root.querySelectorAll) return;
-      root.querySelectorAll(sel).forEach(el => {
-        if (seen.has(el)) return;
-        seen.add(el);
-        targets.push(el);
-        ro.observe(el);
-      });
-    }
-    scan(document);
-    const mo = new MutationObserver(() => {
-      scan(document);
-      scheduleAll();
-    });
-    mo.observe(document.body, { childList: true, subtree: true });
-    let winTimer = 0;
-    window.addEventListener('resize', () => {
-      clearTimeout(winTimer);
-      winTimer = setTimeout(scheduleAll, 180);
-    }, { passive: true });
-    scheduleAll();
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot, { once: true });
-  } else {
-    boot();
-  }
-})();
-
 /* ==================== Custom Liquid Glass Wallpaper Engine ==================== */
 const LG_WALL_KEY = 'horae_lg_wall_v1';
 const LG_WALL_BLUR_KEY = 'horae_lg_wall_blur_v1';
@@ -6448,7 +6174,7 @@ function lgOnWallpaperFile(input) {
   reader.onload = () => {
     const img = new Image();
     img.onload = () => {
-      const maxEdge = 1440;
+      const maxEdge = 1080;
       const scale = Math.min(1, maxEdge / Math.max(img.width, img.height, 1));
       const cw = Math.max(1, Math.round(img.width * scale));
       const ch = Math.max(1, Math.round(img.height * scale));
