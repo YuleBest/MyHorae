@@ -188,20 +188,29 @@ jobs:
           pattern: svooc_tune-*
           path: collected_ko
 
-      - name: Assemble & pack module zip
+      - name: Assemble module files & read version
+        id: meta
         run: |
-          mkdir -p horae_policy/tools/ko
+          rm -rf stage_mod
+          cp -a horae_policy stage_mod
+          rm -f stage_mod/tools/horae_crypt.c
+          mkdir -p stage_mod/tools/ko
           for d in collected_ko/svooc_tune-*; do
             [ -d "$d" ] || continue
             ver="${d##*svooc_tune-}"
-            mkdir -p "horae_policy/tools/ko/$ver"
-            cp -f "$d/svooc_tune.ko" "horae_policy/tools/ko/$ver/svooc_tune.ko"
-            chmod 0644 "horae_policy/tools/ko/$ver/svooc_tune.ko"
+            mkdir -p "stage_mod/tools/ko/$ver"
+            cp -f "$d/svooc_tune.ko" "stage_mod/tools/ko/$ver/svooc_tune.ko"
+            chmod 0644 "stage_mod/tools/ko/$ver/svooc_tune.ko"
           done
-          bash build.sh
+          MOD_VER=$(sed -n 's/^version=//p' stage_mod/module.prop | tr -d '\r\n ')
+          MOD_VER="${MOD_VER:-v0.0}"
+          echo "version=${MOD_VER}" >> "$GITHUB_OUTPUT"
+          echo "Staged module version: ${MOD_VER}"
+          ls -la stage_mod/ stage_mod/tools/ko/
 
-      - name: Upload final KernelSU/Magisk module zip
+      - name: Upload flashable KernelSU/Magisk module zip
         uses: actions/upload-artifact@v4
         with:
-          name: Horae-SVOOC-Module
-          path: Horae温控策略自定义_*.zip
+          name: Horae温控策略自定义_${{ steps.meta.outputs.version }}
+          path: stage_mod/
+          compression-level: 6
