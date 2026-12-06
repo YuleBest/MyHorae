@@ -2665,17 +2665,29 @@ html[data-theme="dark"] .mode-slider {
   </div>
 </div>
 
-<!-- ==================== MD3 充电曲线原理提示弹窗 ==================== -->
+<!-- ==================== MD3 充电调参原理与排查提示弹窗 ==================== -->
 <div class="md-modal-backdrop" id="chgTipModal" onclick="if(event.target===this)closeChgTipModal()">
   <div class="md-modal">
     <div class="modal-hdr">
       <div>
-        <div class="modal-title">为什么我调了曲线，电流不一定变大？</div>
-        <div class="modal-sub">充电电流由多方“投票”，取最小值</div>
+        <div class="modal-title">充电调参指南与限流排查</div>
+        <div class="modal-sub">充电功率由多方协同仲裁，找准瓶颈再调参</div>
       </div>
     </div>
     <div style="background:var(--md-surface-container);border-radius:16px;padding:13px 14px;font-size:12.5px;line-height:1.7;color:var(--md-on-surface-variant);margin-bottom:14px">
-      手机的充电电流不是只听这张曲线的，而是<b style="color:var(--md-on-surface)">好几个“管事的”各报一个上限，最后取最小的那个</b>——像木桶，最短的板说了算。<div style="margin-top:7px">① <b style="color:var(--md-on-surface)">系统出厂限制</b>：硬件功率、温区、高电量降流，这是写死的底线，改不了。</div><div style="margin-top:7px">② <b style="color:var(--md-on-surface)">本页充电温控曲线</b>：按“协议 + 电池温度”给出电流上限，<b style="color:var(--md-on-surface)">你拉的曲线就在这里生效</b>。</div><div style="margin-top:7px">③ <b style="color:var(--md-on-surface)">Horae 温控</b>：根据机身发热程度降档，机身越烫限得越狠，也会拉低充电电流。</div><div style="margin-top:7px">④ <b style="color:var(--md-on-surface)">亮屏额外限制</b>：亮屏时系统还会再压一道，所以息屏充电通常比亮屏快。</div><div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--md-outline-variant)"><b style="color:var(--md-on-surface)">调参小贴士</b></div><div style="margin-top:7px">· 把曲线调高后电流没变大？多半是别的“板”更短（②之外的限制在生效），属正常现象。</div><div style="margin-top:7px">· 想验证曲线效果：<b style="color:var(--md-on-surface)">息屏、机身凉爽</b>时观察电流最准。</div><div style="margin-top:7px">· 调高曲线会增加发热，请循序渐进，每次小步调整并观察温度。</div><div style="margin-top:7px">· 改坏了随时可以“还原原厂”。</div><details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--md-outline-variant)"><summary style="cursor:pointer;font-weight:600;color:var(--md-primary)">高手详情：内核层原理</summary><div style="margin-top:8px">Oplus 机型的实际充电电流由内核的 <b style="color:var(--md-on-surface)">Min（取最小值）投票机制</b> 统一仲裁，遵循典型的“木桶效应”：<b style="color:var(--md-on-surface)">设备树</b>划定了温区、高电量降流和硬件功率的绝对红线；<b style="color:var(--md-on-surface)">充电温控表</b>（由充电 HAL 读取 <code>.txt</code>）按协议和电池温度通过 <code>HIDL_VOTER</code> 提出限流要求；<b style="color:var(--md-on-surface)">Horae</b> 则通过拟合壳温与温控档位驱动上层系统向 <code>cool_down</code> 写入降流档位，并经 <code>/proc/shell-temp</code> 影响内核壳温投票；而在<b style="color:var(--md-on-surface)">亮屏</b>状态下，还会额外叠加上层高频下发的亮屏 <code>cool_down</code> 以及内核设备树写死的 <code>LED_ON_VOTER</code> 硬限流——最终实际生效的充电电流，就是这几方投票结果里<b style="color:var(--md-primary)">最低的那一个</b>。</div></details>
+      充电电流遵循<b style="color:var(--md-on-surface)">“木桶效应”</b>，由以下环节共同决定（取最严的限制）：
+      <div style="margin-top:7px">① <b style="color:var(--md-on-surface)">双温控表与高温降级策略</b>：系统存在<b style="color:var(--md-on-surface)">「极速充电」与「普通充电」两张表</b>。当未触发极速模式、亮屏或<b style="color:var(--md-on-surface)">机身壳温偏高</b>时，充电 HAL 会自动降级读取「普通充电」表并下发高 <code>cool_down</code> 档位限流。<b style="color:var(--md-primary)">只改极速表、不改普通表</b>，高温时仍会被瞬间压流——建议两张表同步调整。</div>
+      <div style="margin-top:7px">② <b style="color:var(--md-on-surface)">壳温 vs 电池温度</b>：电池看着只有 38~39°C，但后盖/中框壳温（<code>shell_back</code> / <code>shell_frame</code>）可能已超 43°C；Horae 与充电温控主要盯的是<b style="color:var(--md-on-surface)">壳温</b>，高温降级往往由此触发。</div>
+      <div style="margin-top:7px">③ <b style="color:var(--md-on-surface)">内核投票与智能/亮屏限流</b>：亮屏（<code>LED_ON_VOTER</code>）、智能/夜间充电（<code>BCC_VOTER</code> / <code>SLOW_CHG_VOTER</code>）及天玑 <code>charger-cooler</code> 都会压低电流，可在上方开关与 <code>svooc_tune</code> 探进提速中按需绕过（修改后需点右下角<b style="color:var(--md-on-surface)">「部署」</b>生效）。</div>
+      <div style="margin-top:7px">④ <b style="color:var(--md-on-surface)">硬件与安全红线</b>：高电量恒压段（如 80%+）、适配器/线材握手功率、电池高温保护（<code>batt_max_temp</code>）属于物理与安全底线，切勿盲目拉满。</div>
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--md-outline-variant)"><b style="color:var(--md-on-surface)">快速排查 &amp; 调参建议</b></div>
+      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">看 <code>cool_down</code> 档位</b>：若数值偏高（如 ≥ 4），优先检查「普通充电」温控表阈值与 Horae 温控档位。</div>
+      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">看有效投票源</b>：显示 <code>BCC_VOTER</code> / <code>LED_ON_VOTER</code> 时，在上方开启对应绕过项并点「部署」即可。</div>
+      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">控温优先</b>：建议循序渐进微调，壳温上限尽量控制在 45~46°C 内；改坏了可随时点「还原原厂」。</div>
+      <details style="margin-top:11px;padding-top:9px;border-top:1px solid var(--md-outline-variant)">
+        <summary style="cursor:pointer;font-weight:600;color:var(--md-primary)">高手详情：内核与 HAL 仲裁链路</summary>
+        <div style="margin-top:8px">Oplus 充电由内核 <b style="color:var(--md-on-surface)">oplus-votable Min 投票</b>与用户态充电 HAL 联合仲裁：<br>1) 充电 HAL（<code>vendor.oplus.hardware.charger</code>）根据当前充电模式与壳温读取 <code>charging_hyper_mode_config.txt</code> 或降级读取 <code>charging_thermal_config_default.txt</code>，向 <code>COOL_DOWN (USER_VOTER)</code> 写入限流档位；<br>2) 内核 <code>oplus_chg_v2</code> 通过 <code>cgcl</code> / <code>puc</code> 策略表和 <code>VOOC_CURR</code> / <code>PPS_CURR</code> / <code>UFCS_CURR</code> 投票汇总 <code>DEF_VOTER</code>、<code>LED_ON_VOTER</code>、<code>BCC_VOTER</code> 等上限；<br>3) 天玑平台还会叠加 <code>thermal_core</code> 的 <code>charger-cooler</code> 与 <code>ap_ntc</code> 主板温度限制。<br>本模块通过 HAL 表重定向 + <code>svooc_tune.ko</code> kprobe 探进 + MTK <code>thermal_core</code> 劫持协同放宽软限流，同时保留壳温、电池温度与高电量安全兜底。</div>
+      </details>
     </div>
     <button class="filled" style="width:100%" onclick="closeChgTipModal()">我知道了</button>
   </div>
