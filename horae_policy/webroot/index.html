@@ -2111,7 +2111,48 @@ html[data-theme="dark"] .mode-slider {
   transform: translate(-50%, 0);
 }
 
-/* 10. Reduced Motion */
+/* 10. Floating Background Task Pill (auto-dismisses on task completion) */
+.bg-task-banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translate(-50%, -18px);
+  z-index: 950;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--glass-menu-surface) 84%, transparent);
+  color: var(--text);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-menu-shadow), inset 0 1px 0 var(--glass-rim-top);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.24s var(--ease-spring);
+}
+.bg-task-banner.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+.bg-task-spin {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-top-color: var(--accent);
+  animation: bg-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes bg-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 11. Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -2818,6 +2859,11 @@ html[data-theme="dark"] .mode-slider {
   </div>
 </div>
 
+<div id="bgTaskBanner" class="bg-task-banner" aria-live="polite">
+  <span class="bg-task-spin"></span>
+  <span id="bgTaskText">后台任务执行中...</span>
+</div>
+
 <!-- ==================== MD3 Extended FAB ==================== -->
 <div class="md-fab-wrap">
   <button class="md-efab" id="fabDeploy" onclick="onFabClick()">
@@ -3476,6 +3522,58 @@ function stopSensorPolling() {
 let _navSuppressClick = false;
 let _paneWorkTimer = null;
 
+const _bgTasks = new Map();
+
+function getActivePaneId() {
+  const el = document.querySelector('.tab-pane.active');
+  return el ? el.id : 'paneThresholds';
+}
+
+function syncBgTaskBanner() {
+  const banner = $('bgTaskBanner');
+  const txt = $('bgTaskText');
+  if (!banner || !txt) return;
+  if (_bgTasks.size > 0) {
+    const firstLabel = _bgTasks.values().next().value;
+    txt.textContent = _bgTasks.size > 1 ? `${firstLabel} (+${_bgTasks.size - 1})` : firstLabel;
+    banner.classList.add('show');
+  } else {
+    banner.classList.remove('show');
+  }
+}
+
+function syncFabState() {
+  const paneId = getActivePaneId();
+  const meta = PANE_DEPLOY_META[paneId] || PANE_DEPLOY_META.paneThresholds;
+  const fab = $('fabDeploy');
+  const fabTxt = $('fabText');
+  const activeTaskLabel = _bgTasks.get(paneId);
+
+  if (fab) {
+    fab.disabled = Boolean(activeTaskLabel);
+    const isDirty = (paneId === 'paneCharging')
+      ? Boolean(chgIsDirty || _chgSwitchesDirty)
+      : (paneId === 'paneOther' ? false : Boolean(dirty));
+    fab.classList.toggle('is-dirty', !activeTaskLabel && isDirty);
+  }
+  if (fabTxt) {
+    fabTxt.textContent = activeTaskLabel || `部署${meta.name}`;
+  }
+  syncBgTaskBanner();
+}
+
+function beginBgTask(paneId, label) {
+  if (_bgTasks.has(paneId)) return false;
+  _bgTasks.set(paneId, label);
+  syncFabState();
+  return true;
+}
+
+function endBgTask(paneId) {
+  _bgTasks.delete(paneId);
+  syncFabState();
+}
+
 function switchPane(paneId, btn, fromDrag) {
   if (_navSuppressClick && !fromDrag) return;
   if (paneId === 'paneFitting' && !isFittingSupported()) {
@@ -3505,9 +3603,7 @@ function switchPane(paneId, btn, fromDrag) {
   if (statusCard) {
     statusCard.style.display = (paneId === 'paneCharging' || paneId === 'paneOther' || paneId === 'paneSystem') ? 'none' : '';
   }
-  const meta = PANE_DEPLOY_META[paneId] || PANE_DEPLOY_META.paneThresholds;
-  const fabTxt = $('fabText');
-  if (fabTxt) fabTxt.textContent = `部署${meta.name}`;
+  syncFabState();
 
   const pill = $('navPill');
   if (pill) {
@@ -3521,6 +3617,7 @@ function switchPane(paneId, btn, fromDrag) {
   if (paneId !== 'paneFitting') stopSensorPolling();
   if (paneId !== 'paneCharging') chgStopPolling();
 
+  const delay = (paneId === 'paneCharging' && chgInited) ? 16 : 60;
   _paneWorkTimer = setTimeout(() => {
     _paneWorkTimer = null;
     if (paneId === 'paneFitting') {
@@ -3534,7 +3631,6 @@ function switchPane(paneId, btn, fromDrag) {
       chgEnsureInit();
       if (chgParsedSections.length > 0) chgSyncRawFromUi(true);
       loadBackups();
-      sysRefreshCpulimit();
     } else if (paneId === 'paneCharging') {
       chgEnsureInit();
       chgStartPolling();
@@ -3542,7 +3638,7 @@ function switchPane(paneId, btn, fromDrag) {
     } else if (paneId === 'paneOther') {
       otherRefreshStatus();
     }
-  }, 140);
+  }, delay);
 }
 
 const PANE_DEPLOY_META = {
@@ -3554,8 +3650,9 @@ const PANE_DEPLOY_META = {
 };
 
 function onFabClick() {
-  const activePane = document.querySelector('.tab-pane.active');
-  const meta = (activePane && PANE_DEPLOY_META[activePane.id]) || PANE_DEPLOY_META.paneThresholds;
+  const paneId = getActivePaneId();
+  if (_bgTasks.has(paneId)) return;
+  const meta = PANE_DEPLOY_META[paneId] || PANE_DEPLOY_META.paneThresholds;
   meta.action();
 }
 
@@ -4506,12 +4603,7 @@ async function loadLiveZones(silent = false) {
 /* ==================== 安全校验引擎 ==================== */
 function validateConfig() {
   const pill = $('validationStatus');
-  const fab  = $('fabDeploy');
-  const fabTxt = $('fabText');
-  if (fab) {
-    fab.classList.toggle('is-dirty', !!dirty);
-    if (fabTxt) fabTxt.textContent = dirty ? '部署修改' : '部署策略';
-  }
+  syncFabState();
 
   if (!cfg || !cfg.thermal_status_model) {
     pill.textContent = '配置未加载';
@@ -4575,66 +4667,75 @@ async function deploySection(scope) {
     toast('配置校验未通过，请先修正异常项', 3200);
     return;
   }
-  if (!factoryCfg) await buildTrueFactoryConfig();
-  let baseCfg = null;
-  try {
-    const r = await sh('dump');
-    if (r.ok && r.txt.trim()) baseCfg = JSON.parse(r.txt);
-  } catch (_) {}
-  if (!baseCfg) baseCfg = JSON.parse(JSON.stringify(factoryCfg));
-  if (hasRealFittingModel(factoryCfg) && !hasRealFittingModel(baseCfg)) {
-    baseCfg.shell_temp_fitting_model = JSON.parse(JSON.stringify(factoryCfg.shell_temp_fitting_model));
-    if (factoryCfg.thermal_hal_status_trip && !baseCfg.thermal_hal_status_trip) {
-      baseCfg.thermal_hal_status_trip = JSON.parse(JSON.stringify(factoryCfg.thermal_hal_status_trip));
-    }
-    if (factoryCfg.ambient_model_version && !baseCfg.ambient_model_version) {
-      baseCfg.ambient_model_version = JSON.parse(JSON.stringify(factoryCfg.ambient_model_version));
-    }
-  }
-
-  if (scope === 'thresholds') {
-    baseCfg.thermal_status_model = JSON.parse(JSON.stringify(cfg.thermal_status_model));
-    if (cfg.thermal_hal_status_trip) {
-      baseCfg.thermal_hal_status_trip = JSON.parse(JSON.stringify(cfg.thermal_hal_status_trip));
-    }
-    thrSourceMode = 'current';
-  } else if (scope === 'fitting') {
-    baseCfg.shell_temp_fitting_model = JSON.parse(JSON.stringify(cfg.shell_temp_fitting_model));
-    fitSourceMode = 'current';
-    _deployedConstCoeffAvg = getAvgConstCoeff(cfg);
-  } else if (scope === 'system') {
-    if (cfg.max_abn_tz_detect_times !== undefined) {
-      baseCfg.max_abn_tz_detect_times = cfg.max_abn_tz_detect_times;
-    }
-    if (cfg.big_data !== undefined) {
-      baseCfg.big_data = JSON.parse(JSON.stringify(cfg.big_data));
-    }
-  }
-
-  const jsonStr = JSON.stringify(baseCfg);
-  const b64 = btoa(unescape(encodeURIComponent(jsonStr)));
+  const scopePanes = { thresholds: 'paneThresholds', fitting: 'paneFitting', system: 'paneSystem' };
   const scopeLabels = { thresholds: '温控阈值', fitting: '壳温拟合', system: '系统设置' };
+  const paneId = scopePanes[scope] || getActivePaneId();
   const label = scopeLabels[scope] || '策略';
+  if (!beginBgTask(paneId, `部署${label}中...`)) return;
 
-  toast(`正在单独部署 ${label}...`);
-  const wRes = await raw('echo ' + q(b64) + ' | base64 -d > ' + W + '/pending.json && echo WRITE_OK');
-  if (!wRes.ok || !wRes.txt.includes('WRITE_OK')) {
-    toast('写入临时配置失败');
-    logOut(wRes.txt);
-    return;
+  try {
+    if (!factoryCfg) await buildTrueFactoryConfig();
+    let baseCfg = null;
+    try {
+      const r = await sh('dump');
+      if (r.ok && r.txt.trim()) baseCfg = JSON.parse(r.txt);
+    } catch (_) {}
+    if (!baseCfg) baseCfg = JSON.parse(JSON.stringify(factoryCfg));
+    if (hasRealFittingModel(factoryCfg) && !hasRealFittingModel(baseCfg)) {
+      baseCfg.shell_temp_fitting_model = JSON.parse(JSON.stringify(factoryCfg.shell_temp_fitting_model));
+      if (factoryCfg.thermal_hal_status_trip && !baseCfg.thermal_hal_status_trip) {
+        baseCfg.thermal_hal_status_trip = JSON.parse(JSON.stringify(factoryCfg.thermal_hal_status_trip));
+      }
+      if (factoryCfg.ambient_model_version && !baseCfg.ambient_model_version) {
+        baseCfg.ambient_model_version = JSON.parse(JSON.stringify(factoryCfg.ambient_model_version));
+      }
+    }
+
+    if (scope === 'thresholds') {
+      baseCfg.thermal_status_model = JSON.parse(JSON.stringify(cfg.thermal_status_model));
+      if (cfg.thermal_hal_status_trip) {
+        baseCfg.thermal_hal_status_trip = JSON.parse(JSON.stringify(cfg.thermal_hal_status_trip));
+      }
+      thrSourceMode = 'current';
+    } else if (scope === 'fitting') {
+      baseCfg.shell_temp_fitting_model = JSON.parse(JSON.stringify(cfg.shell_temp_fitting_model));
+      fitSourceMode = 'current';
+      _deployedConstCoeffAvg = getAvgConstCoeff(cfg);
+    } else if (scope === 'system') {
+      if (cfg.max_abn_tz_detect_times !== undefined) {
+        baseCfg.max_abn_tz_detect_times = cfg.max_abn_tz_detect_times;
+      }
+      if (cfg.big_data !== undefined) {
+        baseCfg.big_data = JSON.parse(JSON.stringify(cfg.big_data));
+      }
+    }
+
+    const jsonStr = JSON.stringify(baseCfg);
+    const b64 = btoa(unescape(encodeURIComponent(jsonStr)));
+
+    const wRes = await raw('echo ' + q(b64) + ' | base64 -d > ' + W + '/pending.json && echo WRITE_OK');
+    if (!wRes.ok || !wRes.txt.includes('WRITE_OK')) {
+      toast('写入临时配置失败');
+      logOut(wRes.txt);
+      return;
+    }
+    const aRes = await sh('apply', W + '/pending.json');
+    logOut(aRes.txt);
+    if (!aRes.ok || aRes.txt.includes('ERROR:')) {
+      toast('部署失败，请检查终端日志', 3400);
+      return;
+    }
+    try { localStorage.setItem('horae_last_saved_json', jsonStr); } catch (e) {}
+    dirty = false;
+    updateSourceIndicator();
+    validateConfig();
+    await refreshTelemetry();
+    toast(`${label}已部署并热重载生效`);
+  } catch (e) {
+    toast(`${label}部署异常: ` + (e?.message || e), 3200);
+  } finally {
+    endBgTask(paneId);
   }
-  const aRes = await sh('apply', W + '/pending.json');
-  logOut(aRes.txt);
-  if (!aRes.ok || aRes.txt.includes('ERROR:')) {
-    toast('部署失败，请检查终端日志', 3400);
-    return;
-  }
-  try { localStorage.setItem('horae_last_saved_json', jsonStr); } catch (e) {}
-  dirty = false;
-  updateSourceIndicator();
-  validateConfig();
-  await refreshTelemetry();
-  toast(`${label}已独立部署并热重载生效`);
 }
 
 async function deployConfig() {
@@ -4864,10 +4965,24 @@ async function runSelftest() {
 }
 
 /* ==================== 初始化 ==================== */
+function preloadSecondaryPanes() {
+  const run = () => {
+    try { chgEnsureInit(); } catch (_) {}
+    try { if (typeof otherRefreshStatus === 'function') otherRefreshStatus(); } catch (_) {}
+    try { if (typeof loadBackups === 'function') loadBackups(); } catch (_) {}
+  };
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(run, { timeout: 600 });
+  } else {
+    setTimeout(run, 120);
+  }
+}
+
 (async function init() {
   await Promise.all([refreshTelemetry(), reloadSource('current')]);
   startTelemetryPolling();
   setTimeout(() => { checkSavedConfigDiff(); }, 0);
+  preloadSecondaryPanes();
 })();
 
 /* ==================== 充电温控曲线 (FastChg Ptrace Hook) ==================== */
@@ -4941,10 +5056,7 @@ function chgSetBusy(flag) {
     const el = $(id);
     if (el) el.disabled = flag;
   }
-  const fab = $('fabDeploy');
-  if (fab && $('paneCharging') && $('paneCharging').classList.contains('active')) {
-    fab.disabled = flag;
-  }
+  syncFabState();
 }
 
 function chgToggleDualCell(checked) {
@@ -6505,7 +6617,7 @@ async function sysToggleCpulimit(enabled) {
 }
 
 async function chgSaveAndReload() {
-  if (chgIsBusy) return;
+  if (chgIsBusy || !beginBgTask('paneCharging', '部署充电控制中...')) return;
   for (const sec of chgParsedSections) {
     for (let i = 1; i < sec.rows.length; i++) {
       if (sec.rows[i].temp < sec.rows[i - 1].temp) {
@@ -6515,8 +6627,6 @@ async function chgSaveAndReload() {
     }
   }
   chgSetBusy(true);
-  const fabTxt = $('fabText');
-  if (fabTxt) fabTxt.textContent = '部署充电控制中...';
   try {
     const text = chgSerializeVisualToText();
     const b64 = chgToBase64(text);
@@ -6554,19 +6664,16 @@ async function chgSaveAndReload() {
       toast('已部署充电控制: ' + (rel.trim() || 'OK'));
     }
 
+    chgIsDirty = false;
     _chgSwitchesDirty = false;
     _svTuneUserEditing = false;
-    const fab = $('mainFab');
-    if (fab) fab.classList.remove('is-dirty');
     await chgLoadFile(chgCurrentFile, 'current');
     await chgRefreshStatus();
   } catch (e) {
     toast('部署失败: ' + e.message);
   } finally {
-    if (fabTxt && $('paneCharging') && $('paneCharging').classList.contains('active')) {
-      fabTxt.textContent = `部署${PANE_DEPLOY_META.paneCharging.name}`;
-    }
     chgSetBusy(false);
+    endBgTask('paneCharging');
   }
 }
 
