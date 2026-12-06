@@ -1,7 +1,6 @@
-# Horae温控策略自定义 更新日志
+## v3.1
 
-## v3.0
-- 跨内核通用 `svooc_tune.ko`（支持 5.15 / 6.1 / 6.6 / 6.12 全 3 代 KMI 及 4K/16K 页大小自动匹配）
-- 修复高通 6.12 内核 `sched_walt:vote` 符号冲突，优先挂载 `oplus_chg_v2:vote`
-- 轻量液态玻璃 WebUI，支持自定义壁纸、莫奈取色、延迟部署充电开关、系统设置新增 CPULimit 开关
-- 接入 KernelSU / Magisk / APatch 在线更新（`updateJson`）
+- **修复 Android 16 `6.12` 内核加载触发 kCFI 重启的问题**：构建全部 `6.12*`（4K/16K 及 3 代 KMI）`.ko` 时显式开启 `CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y`，与官方 Rust 启用的 6.12 GKI kCFI ABI 完全对齐
+- **覆盖全部 3 代 `android16-6.12` GKI KMI**（`2025-09` / `2025-12~2026-09` / `2026-12+`）× 4K/16K 页大小，自动轮询匹配加载
+- **修复高通 `6.12` 符号冲突**：`svooc_tune` 优先挂载 `oplus_chg_v2:vote`，避免误挂调度器 `sched_walt:vote`
+- **构建产物优化**：单层可直刷 KernelSU / Magisk / APatch 模块 zip，支持在线更新（`updateJson`）
