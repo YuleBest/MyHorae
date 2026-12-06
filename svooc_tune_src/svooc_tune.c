@@ -222,7 +222,7 @@ static bool scan_strategy_get_data(unsigned long fn, struct strat_desc *sd, bool
 		if (i < 32 &&
 		    ((w[i] & 0xFFFFFFE0u) == 0xAA0103E0u || /* mov xN, x1 */
 		     (w[i] & 0xFE00001Fu) == 0xB4000001u || /* cbz/cbnz x1, ... */
-		     (w[i] & 0xFFFFFC1Fu) == 0xF100003Fu))  /* cmp x1, #0 */
+		     w[i] == 0xF100003Fu))                  /* cmp x1, #0 */
 			uses_x1 = true;
 
 		if ((w[i] & 0xFFFFFFE0u) == 0xAA0003E0u) {
