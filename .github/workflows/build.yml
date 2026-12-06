@@ -42,14 +42,14 @@ jobs:
             target: 'kernel_aarch64_16k'
             page_size: '16k'
           - ver: '6.12'
-            repo: 'https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850.git'
-            branch: 'oneplus/sm8850_b_16.0.0_oneplus_15'
+            repo: 'https://android.googlesource.com/kernel/common'
+            branch: 'android16-6.12'
             ci_branch: 'aosp_kernel-common-android16-6.12'
             target: 'kernel_aarch64'
             page_size: '4k'
           - ver: '6.12-16k'
-            repo: 'https://github.com/OnePlusOSS/android_kernel_oneplus_sm8850.git'
-            branch: 'oneplus/sm8850_b_16.0.0_oneplus_15'
+            repo: 'https://android.googlesource.com/kernel/common'
+            branch: 'android16-6.12'
             ci_branch: 'aosp_kernel-common-android16-6.12'
             target: 'kernel_aarch64_16k'
             page_size: '16k'
@@ -63,7 +63,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld llvm bc bison flex libelf-dev libdw-dev libssl-dev cpio python3 curl dwarves
 
-      - name: Fetch OnePlusOSS kernel & latest GKI vmlinux.symvers
+      - name: Fetch kernel source & latest GKI vmlinux.symvers
         run: |
           mkdir -p kernel_tree
           git clone --depth=1 -b "${{ matrix.branch }}" "${{ matrix.repo }}" kernel_tree/repo
@@ -92,37 +92,7 @@ jobs:
           if [ ! -f "$KSRC/Makefile" ] && [ -f "$KSRC/common/Makefile" ]; then
             KSRC="$KSRC/common"
           fi
-          # 1) 若 OnePlusOSS 开源仓仅为增量/精简包（如 sm8850 6.12 仅有 32 个覆盖文件、缺 Kconfig/scripts），
-          #    则以对应 AOSP GKI common 为基底，将 OnePlusOSS 文件覆盖上去合并成完整内核树
-          if [ ! -f "$KSRC/Kconfig" ] || [ ! -f "$KSRC/scripts/basic/fixdep.c" ]; then
-            GKI_BR="${{ matrix.ci_branch }}"
-            GKI_BR="${GKI_BR#aosp_kernel-common-}"
-            echo "OnePlusOSS repo is partial/overlay (missing Kconfig or fixdep.c), layering onto AOSP $GKI_BR"
-            git clone --depth=1 -b "$GKI_BR" https://android.googlesource.com/kernel/common kernel_tree/gki_base
-            python3 - "$KSRC" kernel_tree/gki_base <<'PYOVL'
-          import os, shutil, sys
-          src, dst = sys.argv[1], sys.argv[2]
-          copied = 0
-          for root, dirs, files in os.walk(src):
-              dirs[:] = [d for d in dirs if d != '.git']
-              rel = os.path.relpath(root, src)
-              tdir = dst if rel == '.' else os.path.join(dst, rel)
-              if os.path.islink(tdir) or (os.path.exists(tdir) and not os.path.isdir(tdir)):
-                  continue
-              os.makedirs(tdir, exist_ok=True)
-              for fn in files:
-                  sp = os.path.join(root, fn)
-                  dp = os.path.join(tdir, fn)
-                  if os.path.islink(sp) and os.path.isdir(dp) and not os.path.islink(dp):
-                      continue
-                  if os.path.isfile(sp) and not os.path.islink(sp):
-                      shutil.copy2(sp, dp)
-                      copied += 1
-          print(f'Overlaid {copied} files from OnePlusOSS onto AOSP base')
-          PYOVL
-            KSRC="${{ github.workspace }}/kernel_tree/gki_base"
-          fi
-          # 2) 清理 OnePlusOSS Kconfig 中指向未开源 out-of-tree 目录（如 kernel/oplus_cpu/*/Kconfig）的断链 source
+          # 清理 OnePlusOSS Kconfig 中指向未开源 out-of-tree 目录（如 kernel/oplus_cpu/*/Kconfig）的断链 source
           python3 - "$KSRC" <<'PYEOF'
           import os, re, sys
           root = sys.argv[1]
