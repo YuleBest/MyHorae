@@ -1798,7 +1798,6 @@ html[data-theme="dark"] .slider-box {
 
 /* Inputs & Sliders — translucent glass wells (zero backdrop-filter) */
 .num-input,
-.step-in,
 .coeff-in,
 .proto-select {
   background: rgba(255, 255, 255, 0.42) !important;
@@ -1810,7 +1809,6 @@ html[data-theme="dark"] .slider-box {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 html[data-theme="dark"] .num-input,
-html[data-theme="dark"] .step-in,
 html[data-theme="dark"] .coeff-in,
 html[data-theme="dark"] .proto-select {
   background: rgba(255, 255, 255, 0.08) !important;
@@ -1818,12 +1816,67 @@ html[data-theme="dark"] .proto-select {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
 }
 .num-input:focus,
-.step-in:focus,
 .coeff-in:focus,
 .proto-select:focus {
   outline: none;
   border-color: var(--accent) !important;
   box-shadow: 0 0 0 3px var(--accent-ring) !important;
+}
+/* Unified clean rectangular stepper (no nested pill-in-pill) */
+.stepper {
+  border-radius: 10px !important;
+  background: rgba(255, 255, 255, 0.34) !important;
+  border: 1px solid rgba(255, 255, 255, 0.48) !important;
+  box-shadow: none !important;
+  height: 32px;
+}
+html[data-theme="dark"] .stepper {
+  background: rgba(255, 255, 255, 0.07) !important;
+  border: 1px solid rgba(255, 255, 255, 0.13) !important;
+}
+.stepper.changed {
+  background: color-mix(in srgb, var(--accent) 11%, rgba(255, 255, 255, 0.36)) !important;
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent) !important;
+}
+html[data-theme="dark"] .stepper.changed {
+  background: color-mix(in srgb, var(--accent) 18%, rgba(255, 255, 255, 0.06)) !important;
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent) !important;
+}
+.stepper:focus-within {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px var(--accent-ring) !important;
+}
+.step-btn {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  color: var(--text-2) !important;
+  font-size: 15px !important;
+  font-weight: 600 !important;
+}
+.step-btn:active {
+  background: rgba(128, 128, 128, 0.16) !important;
+}
+.stepper.changed .step-btn {
+  color: var(--accent-link) !important;
+}
+.step-in {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  color: var(--text) !important;
+  font-size: 13.5px !important;
+  font-weight: 700 !important;
+  text-align: center !important;
+}
+.step-in:focus {
+  outline: none !important;
+  box-shadow: none !important;
+}
+.stepper.changed .step-in {
+  color: var(--text) !important;
 }
 input[type="checkbox"],
 .md-slider {
