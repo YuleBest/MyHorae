@@ -195,6 +195,49 @@ else
     fail "T7 sanitize_name validation failed"
 fi
 
+# ------------------------------------------------------------
+# T8: svooc_insmod_auto() 防卡米熔断器与已知可用缓存测试
+# ------------------------------------------------------------
+SIM_KO_MOD="$TMP_DIR/sim_mod"
+SIM_KO_STATE="$TMP_DIR/sim_state"
+SIM_TRIED="$TMP_DIR/tried.log"
+mkdir -p "$SIM_KO_MOD/tools/ko/6.12" "$SIM_KO_MOD/tools/ko/6.12-kmi1" "$SIM_KO_STATE"
+echo "bad" > "$SIM_KO_MOD/tools/ko/6.12/svooc_tune.ko"
+echo "good" > "$SIM_KO_MOD/tools/ko/6.12-kmi1/svooc_tune.ko"
+# 模拟上次开机尝试 6.12/svooc_tune.ko 时崩溃重启残留 ko_trying
+printf '6.12.0-test|%s\n' "$SIM_KO_MOD/tools/ko/6.12/svooc_tune.ko" > "$SIM_KO_STATE/ko_trying"
+
+T8_RC=0
+(
+    mock_insmod() {
+        echo "$1" >> "$SIM_TRIED"
+        case "$1" in
+            */6.12-kmi1/svooc_tune.ko) return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    MODDIR="$SIM_KO_MOD"
+    SVOOC_KO="$SIM_KO_MOD/tools/ko/6.12/svooc_tune.ko"
+    SVOOC_STATE_DIR="$SIM_KO_STATE"
+    SVOOC_INSMOD_BIN="mock_insmod"
+    _KVER="6.12"
+    _KTAG="6.12"
+    _PSZ="4096"
+    _KFULL_OVERRIDE="6.12.0-test"
+    . "$MOD_DIR/webroot/features/svooc.sh"
+    svooc_insmod_auto
+) || T8_RC=$?
+
+if [ "$T8_RC" -eq 0 ] && \
+   [ ! -f "$SIM_KO_STATE/ko_trying" ] && \
+   grep -qxF "6.12.0-test|$SIM_KO_MOD/tools/ko/6.12/svooc_tune.ko" "$SIM_KO_STATE/ko_bad.list" && \
+   ! grep -q "/6.12/svooc_tune.ko" "$SIM_TRIED" && \
+   grep -qxF "6.12.0-test|$SIM_KO_MOD/tools/ko/6.12-kmi1/svooc_tune.ko" "$SIM_KO_STATE/ko_good"; then
+    pass "T8 svooc_insmod_auto blacklists crashed .ko via ko_trying and caches working .ko"
+else
+    fail "T8 svooc_insmod_auto circuit breaker test failed (rc=$T8_RC)"
+fi
+
 log_line "========================================"
 log_line "Summary: PASS=$PASS  FAIL=$FAIL"
 

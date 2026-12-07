@@ -2,14 +2,80 @@
 # Feature module: svooc_tune kernel module loader, safe config parser, and apply/reload handlers
 # Sourced by chg_ctl.sh (expects MODDIR, SVOOC_KO, SVOOC_CONF, SVOOC_PARAM, _KVER, _PSZ).
 
+SVOOC_STATE_DIR="${SVOOC_STATE_DIR:-/data/adb/horae_policy}"
+SVOOC_INSMOD_BIN="${SVOOC_INSMOD_BIN:-insmod}"
+
+svooc_try_one() {
+    _cand="$1"
+    [ -f "$_cand" ] || return 1
+    _key="${_KFULL}|${_cand}"
+    if [ -f "$_BAD_FILE" ] && grep -qxF "$_key" "$_BAD_FILE" 2>/dev/null; then
+        return 1
+    fi
+    printf '%s\n' "$_key" > "$_TRY_FILE" 2>/dev/null
+    sync 2>/dev/null || true
+    "$SVOOC_INSMOD_BIN" "$_cand" 2>/dev/null
+    _rc=$?
+    rm -f "$_TRY_FILE" 2>/dev/null
+    if [ "$_rc" -eq 0 ]; then
+        printf '%s\n' "$_key" > "$_GOOD_FILE" 2>/dev/null
+        return 0
+    fi
+    return 1
+}
+
 svooc_insmod_auto() {
-    [ -f "$SVOOC_KO" ] && insmod "$SVOOC_KO" 2>/dev/null && return 0
+    mkdir -p "$SVOOC_STATE_DIR" 2>/dev/null
+    _KFULL="${_KFULL_OVERRIDE:-$(uname -r 2>/dev/null || echo unknown)}"
+    _TRY_FILE="$SVOOC_STATE_DIR/ko_trying"
+    _BAD_FILE="$SVOOC_STATE_DIR/ko_bad.list"
+    _GOOD_FILE="$SVOOC_STATE_DIR/ko_good"
+
+    # 防卡米熔断：若上次 insmod 触发内核重启导致 ko_trying 残留，永久拉黑该 .ko（绑定当前内核版本）
+    if [ -f "$_TRY_FILE" ]; then
+        _prev_try=$(head -n 1 "$_TRY_FILE" 2>/dev/null | tr -d '\r\n')
+        if [ -n "$_prev_try" ]; then
+            touch "$_BAD_FILE" 2>/dev/null
+            grep -qxF "$_prev_try" "$_BAD_FILE" 2>/dev/null || printf '%s\n' "$_prev_try" >> "$_BAD_FILE"
+        fi
+        rm -f "$_TRY_FILE" 2>/dev/null
+    fi
+
+    # 1. 优先加载当前内核已验证成功的缓存 .ko
+    if [ -f "$_GOOD_FILE" ]; then
+        _good_line=$(head -n 1 "$_GOOD_FILE" 2>/dev/null | tr -d '\r\n')
+        case "$_good_line" in
+            "${_KFULL}|"*)
+                _good_ko="${_good_line#*|}"
+                svooc_try_one "$_good_ko" && return 0
+                ;;
+        esac
+    fi
+
+    # 2. 天玑平台优先尝试对应 -mtk 变体，减少跨平台探测
+    _PLAT=$(getprop ro.board.platform 2>/dev/null | tr -d '\r\n ')
+    _HW=$(getprop ro.hardware 2>/dev/null | tr -d '\r\n ')
+    _MTK_FIRST=""
+    case "${_PLAT}|${_HW}" in
+        mt*|MT*|*"|mt"*|*"|MT"*)
+            if [ -n "${_KTAG:-}" ] && [ -f "$MODDIR/tools/ko/${_KTAG}-mtk/svooc_tune.ko" ]; then
+                _MTK_FIRST="$MODDIR/tools/ko/${_KTAG}-mtk/svooc_tune.ko"
+                svooc_try_one "$_MTK_FIRST" && return 0
+            fi
+            ;;
+    esac
+
+    # 3. 尝试首选默认 .ko
+    svooc_try_one "$SVOOC_KO" && return 0
+
+    # 4. 按相同内核大版本与页大小遍历其余 KMI 变体（自动跳过已拉黑项）
     if [ -n "$_KVER" ] && [ -d "$MODDIR/tools/ko" ]; then
         if [ "$_PSZ" = "16384" ]; then
             for _cand in "$MODDIR/tools/ko/${_KVER}-16k"-*/svooc_tune.ko; do
                 [ -f "$_cand" ] || continue
                 [ "$_cand" = "$SVOOC_KO" ] && continue
-                insmod "$_cand" 2>/dev/null && return 0
+                [ "$_cand" = "$_MTK_FIRST" ] && continue
+                svooc_try_one "$_cand" && return 0
             done
         else
             for _cand in "$MODDIR/tools/ko/${_KVER}"-*/svooc_tune.ko; do
@@ -18,7 +84,8 @@ svooc_insmod_auto() {
                     */"${_KVER}-16k"/svooc_tune.ko|*/"${_KVER}-16k"-*/svooc_tune.ko) continue ;;
                 esac
                 [ "$_cand" = "$SVOOC_KO" ] && continue
-                insmod "$_cand" 2>/dev/null && return 0
+                [ "$_cand" = "$_MTK_FIRST" ] && continue
+                svooc_try_one "$_cand" && return 0
             done
         fi
     fi
