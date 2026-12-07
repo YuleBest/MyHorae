@@ -2190,9 +2190,16 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	}
 	rd_u32_checked(chip + (unsigned long)g_voocphy.off_max, &cur_max);
 
+	/*
+	 * 严守原厂电压阶梯曲线 cur_max (fastchg_curv2)：
+	 * 温控限流作用于 ap_curr/VOOC_CURR，而 max_curr 承载实时电芯电压阶梯降流（如 vbatt>4540mV 时 73->30）。
+	 * 绝不能把 max_curr 抬高超过原厂电压阶梯，否则 vbatt 会冲破 4550mV 触发 CHG_FULL_VOTER 直接断充归 0W！
+	 */
 	hw_cap_100 = (int)temp_curr;
 	if (spec_curr > 0 && (int)spec_curr < hw_cap_100)
 		hw_cap_100 = (int)spec_curr;
+	if (cur_max > 0 && cur_max <= 150 && (int)cur_max < hw_cap_100)
+		hw_cap_100 = (int)cur_max;
 	hw_cap_100 = clamp(hw_cap_100, 5, 120);
 
 	tune_lock(&flags);
