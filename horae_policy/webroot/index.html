@@ -678,7 +678,7 @@
         <input type="hidden" id="svSlopeInput" value="1.5">
         <div style="display:flex;flex-direction:column;gap:6px;padding:6px 8px;border-radius:10px;background:var(--md-surface-container-low)">
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">
-            <span style="font-size:12px">条件放宽满电限流 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(低电压 &lt; 4.38V 时解除 full_limit 6W 锁死，恒压段自动放行)</span></span>
+            <span style="font-size:12px">条件放宽满电限流 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(低中压 &lt; 4.32V 恒流段解除 full_limit 6W 锁死，高压 CV 段 100% 交还原厂)</span></span>
             <input type="checkbox" id="svBypassFullSwitch" checked onchange="chgMarkPending()" style="accent-color:var(--md-primary);width:16px;height:16px">
           </label>
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">

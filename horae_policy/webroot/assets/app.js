@@ -2548,11 +2548,15 @@ async function chgRefreshStatus() {
         const isFas = Number(s.sv_mode) !== 0;
         const hasShell = Number(s.shell_temp) > 0;
         const chTag = hasShell ? '三通道(后壳+电芯+主板)' : '双通道(电芯+主板)';
+        const rsnMap = ['', '壳温主导', '电芯主导', 'AP护栏锁升', '外热/游戏锁升', '原厂CV恒压', '安全旁路'];
         if (loaded && en && isFas && Number(s.usb_online) > 0) {
           const sl = (Number(s.sv_slope_now || 0) / 10).toFixed(1);
           const pw = (Number(s.sv_pwr_mw || 0) / 1000).toFixed(1);
-          const ext = Number(s.sv_ext_heat) === 1 ? ' · ⚠️ 外热/游戏让权中' : '';
-          fasTel.textContent = `${chTag} · 温升 ${sl > 0 ? '+' : ''}${sl}°C/分 · 功率 ${pw}W${ext}`;
+          const rsn = rsnMap[Number(s.sv_limit_reason || 0)] || '';
+          const extNum = Number(s.sv_ext_heat || 0);
+          const ext = extNum === 1 ? ' · ⚠️ 游戏SoC外热' : (extNum === 2 ? ' · ⚠️ 散热受限' : '');
+          const rsnTxt = rsn ? ` · [${rsn}]` : '';
+          fasTel.textContent = `${chTag} · 温升 ${Number(sl) > 0 ? '+' : ''}${sl}°C/分 · 功率 ${pw}W${rsnTxt}${ext}`;
         } else {
           fasTel.textContent = `${chTag} · 自动屏蔽外部软限流（严格保留旁路充电与红线）`;
         }

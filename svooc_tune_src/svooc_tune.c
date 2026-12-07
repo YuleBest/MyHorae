@@ -36,7 +36,7 @@
 #define CGCL_MAX_ROWS 16
 #define MAX_CFG_STEPS 8
 #define MAX_CURVE_PTS 24
-#define VOOCPHY_CV_GUARD_MV 4380
+#define VOOCPHY_CV_GUARD_MV 4320
 
 static inline bool kaddr_valid(unsigned long p)
 {
@@ -956,237 +956,309 @@ static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
 static atomic_t g_vbat_valid = ATOMIC_INIT(0);
 static atomic64_t g_vbat_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
+static atomic64_t g_shell_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_ap_temp = ATOMIC_INIT(0);
 static atomic64_t g_ap_ts_ns = ATOMIC64_INIT(0);
+static atomic64_t g_btemp_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_ibat_ma = ATOMIC_INIT(0);
 static atomic_t g_cached_pwr_mw = ATOMIC_INIT(0);
+static atomic_t g_is_dual_cell = ATOMIC_INIT(0);
 static atomic_t g_cached_charging = ATOMIC_INIT(0);
 static atomic_t g_psy_valid = ATOMIC_INIT(0);
+static atomic_t g_safe_bypass = ATOMIC_INIT(1);
 static atomic_t sm_stemp_latched = ATOMIC_INIT(0);
 static atomic_t sm_btemp_latched = ATOMIC_INIT(0);
 static atomic_t stat_calls = ATOMIC_INIT(0);
 static atomic_t stat_overrides = ATOMIC_INIT(0);
 
-/* IPA/FAS 闭环平滑控温状态（由 tune_lock 保护，纯整数定点运算） */
-#define FAS_WIN_N 6
-struct fas_sample {
-	u64 ts_ns;
-	int stemp; /* 0.1C, <=0 表示无拟合壳温 */
-	int btemp; /* 0.1C */
+/* 三通道独立 8 点前后半窗均值差分观察器（2s 主周期下跨度 14~16s，群延迟 ~4s，纯整数） */
+#define TEMP_WIN_SIZE 8
+struct thermal_chan {
+	int hist[TEMP_WIN_SIZE]; /* 历史真实温度 (0.1°C) */
+	u8  idx;
+	u8  count;
+	int slope_d10_per_min;   /* 温升斜率 (0.1°C/min) */
 };
 
-static struct fas_sample fas_ring[FAS_WIN_N];
-static int fas_ring_head;
-static int fas_ring_cnt;
-static u64 fas_last_ts_ns;
-static int fas_out_ma;     /* 高精度内部输出 (mA, 800..12000) */
-static int fas_ieq_ma;     /* 在线辨识的零斜率热平衡电流 I_eq (mA) */
-static int fas_slope;      /* 当前 12s 滑窗主导温升斜率 (0.1C/min) */
-static bool fas_ext_heat;  /* 外部热扰动标志（如边玩大型游戏边充） */
-static int g_unplug_ticks; /* 连续非充电计数（防 SVOOC 握手切换 1 拍抖动误清状态） */
+enum limit_reason_t {
+	LIMIT_NONE = 0,
+	LIMIT_SHELL_CTRL,  /* 壳温回路主导限流 */
+	LIMIT_BATT_CTRL,   /* 电芯温度回路主导限流 */
+	LIMIT_AP_GUARD,    /* AP 主板过热软护栏锁升 */
+	LIMIT_EXT_HEAT,    /* 外部热源(游戏)或散热恶化锁升 */
+	LIMIT_OEM_CV,      /* 高压恒压段交还原厂 CV 阶梯 */
+	LIMIT_SAFE_BYPASS, /* 触及硬红线或传感器异常，全 Hook 旁路 */
+};
+
+enum ext_heat_t {
+	EXT_HEAT_NONE = 0,
+	EXT_HEAT_SOC  = 1, /* SoC 大型游戏等外部热源 */
+	EXT_HEAT_ENV  = 2, /* 厚壳/被窝等散热恶化 */
+};
+
+static struct thermal_chan ch_shell;
+static struct thermal_chan ch_batt;
+static struct thermal_chan ch_ap;
+static u64 fas_last_tick_ns;
+static u64 fas_last_step_ns;       /* 上次改档时间（用于升流驻留防抖 min_dwell） */
+static u64 fas_ieq_freeze_until_ns;/* 主动降流 >=200mA 后冻结 ieq 学习 18s */
+static u64 fas_last_ieq_ns;        /* ieq 每 6s 最多慢修一次 */
+static int fas_out_ma;             /* 当前输出电流 (mA, 800..12000) */
+static int fas_ieq_ma;             /* 三门控辨识的稳态热平衡电流 (mA) */
+static int fas_slope;              /* 当前主导温升斜率 (0.1°C/min) */
+static int fas_ext_heat;           /* enum ext_heat_t: 0/1/2 */
+static int fas_limit_reason;       /* enum limit_reason_t */
+static int g_unplug_ticks;         /* 连续非充电计数（防 SVOOC 握手切换 1 拍抖动） */
+static int g_bypass_clear_ticks;   /* 红线解除需连续稳定 3 周期防抖 */
+
+static void thermal_chan_reset(struct thermal_chan *ch)
+{
+	ch->idx = 0;
+	ch->count = 0;
+	ch->slope_d10_per_min = 0;
+}
+
+static void thermal_chan_push(struct thermal_chan *ch, int real_temp_d10)
+{
+	int old_sum = 0, new_sum = 0;
+	int i, pos;
+
+	ch->hist[ch->idx] = real_temp_d10;
+	ch->idx = (ch->idx + 1) % TEMP_WIN_SIZE;
+	if (ch->count < TEMP_WIN_SIZE) {
+		ch->count++;
+		ch->slope_d10_per_min = 0;
+		return;
+	}
+	for (i = 0; i < TEMP_WIN_SIZE; i++) {
+		pos = (ch->idx + i) % TEMP_WIN_SIZE;
+		if (i < 4)
+			old_sum += ch->hist[pos];
+		else
+			new_sum += ch->hist[pos];
+	}
+	/* 中心距 4*2s = 8s -> 分钟斜率 = ((new_sum - old_sum)/4) * (60/8) = *15/8 */
+	ch->slope_d10_per_min = clamp(((new_sum - old_sum) * 15) / 8, -100, 150);
+}
 
 static void fas_reset_locked(void)
 {
-	fas_ring_head = 0;
-	fas_ring_cnt = 0;
-	fas_last_ts_ns = 0;
+	thermal_chan_reset(&ch_shell);
+	thermal_chan_reset(&ch_batt);
+	thermal_chan_reset(&ch_ap);
+	fas_last_tick_ns = 0;
+	fas_last_step_ns = 0;
+	fas_ieq_freeze_until_ns = 0;
+	fas_last_ieq_ns = 0;
 	fas_out_ma = 0;
 	fas_ieq_ma = 0;
 	fas_slope = 0;
-	fas_ext_heat = false;
+	fas_ext_heat = EXT_HEAT_NONE;
+	fas_limit_reason = LIMIT_NONE;
 }
 
-static void fas_push_sample_locked(u64 now_ns, int raw_stemp, int btemp)
+/* 单通道 12s 前瞻预测与增量式非对称步进计算 */
+static int calc_chan_delta_ma(int real_temp, int slope_min, int target_temp,
+			      int kp_down, int kp_up, bool cold_zone)
 {
-	struct fas_sample *oldest;
-	u64 dt_ns;
-	int dt_s, sl_s = 0, sl_b = 0;
+	int t_pred = real_temp + (slope_min / 5);
+	int err = target_temp - t_pred;
 
-	if (fas_ring_cnt > 0) {
-		int prev_idx = (fas_ring_head + FAS_WIN_N - 1) % FAS_WIN_N;
+	/* ±0.2°C 稳态控制死区：消灭量化微跳导致的频繁切档 */
+	if (err >= -2 && err <= 2 && slope_min >= -2 && slope_min <= 2)
+		return 0;
 
-		if (now_ns < fas_ring[prev_idx].ts_ns ||
-		    (now_ns - fas_ring[prev_idx].ts_ns) < 1800000000ULL)
-			return;
-	}
-	fas_ring[fas_ring_head].ts_ns = now_ns;
-	fas_ring[fas_ring_head].stemp = raw_stemp;
-	fas_ring[fas_ring_head].btemp = btemp;
-	fas_ring_head = (fas_ring_head + 1) % FAS_WIN_N;
-	if (fas_ring_cnt < FAS_WIN_N)
-		fas_ring_cnt++;
+	if (err < 0) {
+		int drop = (err * kp_down) / 10;
 
-	if (fas_ring_cnt < 2) {
-		fas_slope = 0;
-		return;
-	}
-	oldest = &fas_ring[(fas_ring_head + FAS_WIN_N - fas_ring_cnt) % FAS_WIN_N];
-	if (now_ns <= oldest->ts_ns)
-		return;
-	dt_ns = now_ns - oldest->ts_ns;
-	dt_s = (int)(dt_ns / 1000000000ULL);
-	/* 至少累计 8 秒窗口再计算斜率，避免刚插电 2s 内 0.1°C 量化步进放大成虚假尖峰 */
-	if (dt_s < 8) {
-		fas_slope = 0;
-		return;
-	}
-
-	sl_b = ((btemp - oldest->btemp) * 60) / dt_s;
-	if (raw_stemp > 0 && raw_stemp <= 750 && oldest->stemp > 0 && oldest->stemp <= 750) {
-		sl_s = ((raw_stemp - oldest->stemp) * 60) / dt_s;
-		fas_slope = (sl_s > sl_b) ? sl_s : sl_b;
+		if (drop > -100)
+			drop = -100;
+		if (drop < -500)
+			drop = -500;
+		return drop;
 	} else {
-		fas_slope = sl_b;
+		int rise = (err * kp_up) / 10;
+		int max_rise = cold_zone ? 500 : 100;
+
+		if (rise < 100)
+			return 0;
+		if (rise > max_rise)
+			rise = max_rise;
+		return (rise / 100) * 100;
 	}
-	fas_slope = clamp(fas_slope, -100, 150);
 }
 
 /*
- * 在线热平衡辨识 + 跳动惩罚滚动时域 MPC（调用方已持有 tune_lock，纯整数闭式解）
- * 目标函数: min_I  w_T * (I - I_mpc)^2 + lambda_jitter * (I - I_prev)^2
- * 物理含义: 低温段吃满热容，中温段按热惯性软着陆至辨识平衡点 I_eq，稳态段死区锁流最小化 I^2R 损耗
+ * 双回路 Min-Select 非对称闭环 + 三门控热平衡学习 + 升流驻留防抖（调用方已持有 tune_lock）
  */
 static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 			   int cur_max_100, int hw_cap_100)
 {
 	bool has_shell = (raw_stemp > 0 && raw_stemp <= 750);
-	int tgt_main, tgt_batt, tgt_ap, e, e_batt, e_ap;
-	int ap_t, ap_ceil, pwr_mw, pwr_w, ibat_ma;
-	u64 ap_ts, min_dt_ns;
-	int hw_cap_ma, ieq_obs, i_mpc, i_star, delta_ma;
-	int w_t, lam, slew_up, slew_dn, prof;
-	bool slope_valid;
+	bool ap_fresh = false;
+	int tgt_shell, tgt_batt, ap_t = 0, ap_ceil;
+	int kp_dn, kp_up, prof;
+	int d_shell = 0, d_batt = 0, delta = 0;
+	int dom_temp, dom_tgt, dom_slope, hw_cap_ma;
+	int pwr_w, ibat_ma, ibus_est, vbat;
+	u64 ap_ts, dwell_ns;
+	bool cold_zone, ap_guard = false;
 
 	hw_cap_ma = clamp(hw_cap_100, 8, 120) * 100;
-	fas_push_sample_locked(now_ns, raw_stemp, btemp);
-
 	if (fas_out_ma <= 0) {
 		int init_100 = (cur_max_100 >= 25 && cur_max_100 <= hw_cap_100) ?
 			       cur_max_100 : hw_cap_100;
 		fas_out_ma = init_100 * 100;
 		fas_ieq_ma = clamp((hw_cap_ma * 65) / 100, 2200, hw_cap_ma);
-		fas_last_ts_ns = now_ns;
+		fas_last_tick_ns = now_ns;
+		fas_last_step_ns = now_ns;
 		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
 	}
 
-	/* 1. 多通道最小热裕量融合（有拟合壳温三通道，无拟合壳温自动退化为电芯+主板双通道） */
-	tgt_main = clamp(g_active_cfg.target_temp, 350, 470);
-	if (tgt_main > g_active_cfg.max_safe_temp - 5)
-		tgt_main = g_active_cfg.max_safe_temp - 5;
-
-	if (has_shell) {
-		e = tgt_main - raw_stemp;
-		tgt_batt = tgt_main + 10;
-		if (tgt_batt > g_active_cfg.batt_max_temp - 15)
-			tgt_batt = g_active_cfg.batt_max_temp - 15;
-		e_batt = tgt_batt - btemp;
-		if (e_batt < e)
-			e = e_batt;
-	} else {
-		tgt_batt = tgt_main;
-		if (tgt_batt > g_active_cfg.batt_max_temp - 10)
-			tgt_batt = g_active_cfg.batt_max_temp - 10;
-		e = tgt_batt - btemp;
+	/* 固定 2s 主 tick */
+	if (fas_last_tick_ns != 0 && now_ns >= fas_last_tick_ns &&
+	    (now_ns - fas_last_tick_ns) < 2000000000ULL) {
+		if (fas_out_ma > hw_cap_ma)
+			fas_out_ma = hw_cap_ma;
+		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
 	}
+	fas_last_tick_ns = now_ns;
+
+	/* 1. 三通道独立入环与独立求导（彻底消灭通道切换微分尖峰） */
+	thermal_chan_push(&ch_batt, btemp);
+	if (has_shell)
+		thermal_chan_push(&ch_shell, raw_stemp);
 
 	ap_ceil = READ_ONCE(ap_max_temp);
 	ap_t = atomic_read(&g_cached_ap_temp);
 	ap_ts = (u64)atomic64_read(&g_ap_ts_ns);
-	if (ap_ceil > 0 && ap_t > 100 && ap_t <= 1050 &&
-	    ap_ts != 0 && now_ns >= ap_ts && (now_ns - ap_ts) < 15000000000ULL) {
-		tgt_ap = clamp(ap_ceil - 40, 420, 710);
-		e_ap = (tgt_ap - ap_t) / 3;
-		if (e_ap < e)
-			e = e_ap;
+	if (ap_t > 100 && ap_t <= 1050 &&
+	    ap_ts != 0 && now_ns >= ap_ts && (now_ns - ap_ts) < 10000000000ULL) {
+		ap_fresh = true;
+		thermal_chan_push(&ch_ap, ap_t);
 	}
 
-	/* 决策周期：稳态/过渡段 5s 滤除高频微噪；低温冲刺或超温/外热时 2s 快速响应 */
-	min_dt_ns = (e >= 25 || e < -10 || fas_ext_heat) ? 2000000000ULL : 5000000000ULL;
-	if (fas_last_ts_ns != 0 && now_ns >= fas_last_ts_ns &&
-	    (now_ns - fas_last_ts_ns) < min_dt_ns) {
-		if (fas_out_ma > hw_cap_ma)
-			fas_out_ma = hw_cap_ma;
-		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
-	}
-	fas_last_ts_ns = now_ns;
-
-	/* 2. 表观发热/功率比 k_obs 检测外部热扰动（边玩大型游戏等 SoC 额外放热） */
-	pwr_mw = atomic_read(&g_cached_pwr_mw);
-	pwr_w = pwr_mw / 1000;
-	if (pwr_w < 10)
-		pwr_w = 10;
-	slope_valid = (fas_ring_cnt >= 4);
-	if (slope_valid && e <= 15 && fas_slope >= 18 && ((fas_slope * 100) / pwr_w) >= 90) {
-		fas_ext_heat = true;
-	} else if (fas_ext_heat && (e >= 15 || fas_slope <= 10)) {
-		fas_ext_heat = false;
+	/* 2. 双条件热梯度外热判定（按实机校验阈值，彻底告别脆弱的 slope/P_W 除法） */
+	pwr_w = atomic_read(&g_cached_pwr_mw) / 1000;
+	if (ap_fresh && (ap_t - btemp) >= 100 && ap_t >= 520 && ch_ap.slope_d10_per_min >= 6) {
+		fas_ext_heat = EXT_HEAT_SOC;
+	} else if (pwr_w >= 15 &&
+		   (ch_batt.slope_d10_per_min >= 8 || (has_shell && ch_shell.slope_d10_per_min >= 8)) &&
+		   (!ap_fresh || ch_ap.slope_d10_per_min <= 4)) {
+		fas_ext_heat = EXT_HEAT_ENV;
+	} else if (fas_ext_heat != EXT_HEAT_NONE &&
+		   ch_batt.slope_d10_per_min <= 3 &&
+		   (!has_shell || ch_shell.slope_d10_per_min <= 3) &&
+		   (!ap_fresh || ch_ap.slope_d10_per_min <= 3)) {
+		fas_ext_heat = EXT_HEAT_NONE;
 	}
 
-	/* 3. 在线辨识当前环境+负载下的真实零斜率热平衡电流 I_eq（仅在执行器未饱和且斜率有效时更新） */
+	/* 3. 计算壳温与电芯独立目标，并根据阻尼档位设定非对称增益 */
+	tgt_shell = clamp(g_active_cfg.target_temp, 350, 470);
+	if (tgt_shell > g_active_cfg.max_safe_temp - 5)
+		tgt_shell = g_active_cfg.max_safe_temp - 5;
+	if (has_shell) {
+		tgt_batt = tgt_shell + 10;
+		if (tgt_batt > g_active_cfg.batt_max_temp - 20)
+			tgt_batt = g_active_cfg.batt_max_temp - 20;
+	} else {
+		tgt_batt = tgt_shell;
+		if (tgt_batt > g_active_cfg.batt_max_temp - 15)
+			tgt_batt = g_active_cfg.batt_max_temp - 15;
+	}
+
+	prof = clamp(g_active_cfg.pid_profile, 0, 2);
+	if (prof == 0) {
+		kp_dn = 280; kp_up = 80;
+	} else if (prof == 2) {
+		kp_dn = 200; kp_up = 150;
+	} else {
+		kp_dn = 240; kp_up = 110;
+	}
+
+	cold_zone = has_shell ? ((tgt_shell - raw_stemp) >= 20 && (tgt_batt - btemp) >= 20) :
+				((tgt_batt - btemp) >= 20);
+
+	/* 4. 独立双回路 Min-Select */
+	d_batt = calc_chan_delta_ma(btemp, ch_batt.slope_d10_per_min, tgt_batt,
+				    kp_dn, kp_up, cold_zone);
+	if (has_shell) {
+		d_shell = calc_chan_delta_ma(raw_stemp, ch_shell.slope_d10_per_min, tgt_shell,
+					     kp_dn, kp_up, cold_zone);
+		if (d_shell <= d_batt) {
+			delta = d_shell;
+			dom_temp = raw_stemp;
+			dom_tgt = tgt_shell;
+			dom_slope = ch_shell.slope_d10_per_min;
+			fas_limit_reason = (delta < 0) ? LIMIT_SHELL_CTRL : LIMIT_NONE;
+		} else {
+			delta = d_batt;
+			dom_temp = btemp;
+			dom_tgt = tgt_batt;
+			dom_slope = ch_batt.slope_d10_per_min;
+			fas_limit_reason = (delta < 0) ? LIMIT_BATT_CTRL : LIMIT_NONE;
+		}
+	} else {
+		delta = d_batt;
+		dom_temp = btemp;
+		dom_tgt = tgt_batt;
+		dom_slope = ch_batt.slope_d10_per_min;
+		fas_limit_reason = (delta < 0) ? LIMIT_BATT_CTRL : LIMIT_NONE;
+	}
+	fas_slope = dom_slope;
+
+	/* 5. 三门控 fas_ieq_ma 稳态平衡电流学习（目标温区 + 18s 热惯性冷却 + 2:1/1:1 口径有效负载门控） */
+	vbat = atomic_read(&g_cached_vbat);
 	ibat_ma = atomic_read(&g_cached_ibat_ma);
-	if (slope_valid) {
-		bool actuator_sat = (ibat_ma > 500 && ibat_ma + 1800 < fas_out_ma);
+	ibus_est = atomic_read(&g_is_dual_cell) ? ibat_ma : (ibat_ma / 2);
+	if (dom_temp >= dom_tgt - 15 && dom_temp <= dom_tgt + 10 &&
+	    now_ns >= fas_ieq_freeze_until_ns &&
+	    vbat < 4350 &&
+	    ibus_est >= 500 &&
+	    abs(ibus_est - fas_out_ma) <= 800 &&
+	    (fas_last_ieq_ns == 0 || now_ns - fas_last_ieq_ns >= 6000000000ULL)) {
+		int ieq_step = clamp(-dom_slope * 15, -100, 100);
 
-		if (!actuator_sat || fas_slope > 0) {
-			/* 灵敏度模型: 每 1000mA 约对应 1.0°C/min 斜率变化 -> I_eq_obs = I_now - slope * 100 */
-			ieq_obs = clamp(fas_out_ma - fas_slope * 100, 800, hw_cap_ma);
-			if (fas_ext_heat)
-				fas_ieq_ma = (fas_ieq_ma + ieq_obs) / 2;
-			else
-				fas_ieq_ma = (fas_ieq_ma * 3 + ieq_obs) / 4;
+		if (ieq_step == 0 && fas_out_ma != fas_ieq_ma)
+			ieq_step = clamp(fas_out_ma - fas_ieq_ma, -100, 100);
+		fas_ieq_ma = clamp(fas_ieq_ma + ieq_step, 800, hw_cap_ma);
+		fas_last_ieq_ns = now_ns;
+	}
+
+	/* 6. AP 软护栏与外热锁升（允许降流与维持，禁止顶着高温/游戏硬升流） */
+	if (ap_fresh && ap_ceil > 0 && ap_t >= ap_ceil - 20)
+		ap_guard = true;
+	if (delta > 0 && ap_guard) {
+		delta = 0;
+		fas_limit_reason = LIMIT_AP_GUARD;
+	} else if (delta > 0 && fas_ext_heat != EXT_HEAT_NONE) {
+		delta = 0;
+		fas_limit_reason = LIMIT_EXT_HEAT;
+	}
+
+	/* 7. 中温软着陆锚定（接近目标且高于辨识平衡点时，温和向 fas_ieq_ma 靠拢防过冲） */
+	if (!cold_zone && delta > 0 && fas_ieq_ma >= 800 &&
+	    fas_out_ma >= fas_ieq_ma + 400 && dom_slope >= 4) {
+		delta = 0;
+	}
+
+	/* 8. 升流驻留防抖（min_dwell）：降流立即执行并刷新 18s 冻结；升流在稳态区需驻留 >=8s */
+	if (delta < 0) {
+		fas_out_ma = clamp(fas_out_ma + delta, 800, hw_cap_ma);
+		fas_last_step_ns = now_ns;
+		if (delta <= -200)
+			fas_ieq_freeze_until_ns = now_ns + 18000000000ULL;
+	} else if (delta > 0) {
+		dwell_ns = cold_zone ? 2000000000ULL : 8000000000ULL;
+		if (fas_last_step_ns == 0 || now_ns - fas_last_step_ns >= dwell_ns) {
+			fas_out_ma = clamp(fas_out_ma + delta, 800, hw_cap_ma);
+			fas_last_step_ns = now_ns;
 		}
 	}
 
-	/* 4. 稳态锁流死区（±0.3°C 且斜率平稳且无外热扰动）：指令电流纹丝不动，将跳动 I^2R 损耗压至 <0.5% */
-	if (!fas_ext_heat && e >= -2 && e <= 3 && fas_slope >= -4 && fas_slope <= 4) {
-		if (fas_out_ma > hw_cap_ma)
-			fas_out_ma = hw_cap_ma;
-		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
-	}
+	if (vbat >= VOOCPHY_CV_GUARD_MV && fas_limit_reason == LIMIT_NONE)
+		fas_limit_reason = LIMIT_OEM_CV;
 
-	/* 5. 三段温区增益调度计算 MPC 目标电流 I_mpc（含升降温非对称前瞻阻尼） */
-	prof = clamp(g_active_cfg.pid_profile, 0, 2);
-	if (e >= 25) {
-		/* 低温热容区（距目标 >= 2.5°C）：轻阻尼吃满机身热容 */
-		int d_cold = (fas_slope > 0) ? (fas_slope * 25) : 0;
-
-		i_mpc = clamp(hw_cap_ma - d_cold, fas_ieq_ma, hw_cap_ma);
-	} else if (e > 0) {
-		/* 中温软着陆过渡区（0 < e < 2.5°C）：按热惯性平滑贴近 I_eq，负斜率阻尼减半防二次过冲 */
-		int k_land = (prof == 0) ? 75 : (prof == 2 ? 120 : 95);
-		int d_pen = (fas_slope > 0) ? (fas_slope * 70) : (fas_slope * 25);
-
-		i_mpc = clamp(fas_ieq_ma + e * k_land - d_pen, 800, hw_cap_ma);
-	} else {
-		/* 超温敏感区（e <= 0）：重比例 + 重正斜率刹车，快速收敛回目标温 */
-		int k_over = (prof == 0) ? 160 : (prof == 2 ? 130 : 145);
-		int d_pen = (fas_slope > 0) ? (fas_slope * 110) : (fas_slope * 30);
-
-		i_mpc = clamp(fas_ieq_ma + e * k_over - d_pen, 800, hw_cap_ma);
-	}
-
-	/* 6. 显式跳动惩罚二次最优闭式解: I* = (w_T * I_mpc + lam * I_prev) / (w_T + lam) */
-	if (prof == 0) {
-		w_t = 2; lam = 5; slew_up = 200; slew_dn = 300;
-	} else if (prof == 2) {
-		w_t = 5; lam = 3; slew_up = 400; slew_dn = 350;
-	} else {
-		w_t = 3; lam = 4; slew_up = 300; slew_dn = 300;
-	}
-	if (e >= 25 && slew_up < 600)
-		slew_up = 600;
-	if (fas_ext_heat) {
-		w_t = 6; lam = 2;
-		slew_up = 0;
-		slew_dn = 600;
-	} else if (e < -15) {
-		w_t = 6; lam = 2;
-		slew_dn = 500;
-	}
-
-	i_star = (w_t * i_mpc + lam * fas_out_ma) / (w_t + lam);
-	delta_ma = clamp(i_star - fas_out_ma, -slew_dn, slew_up);
-	fas_out_ma = clamp(fas_out_ma + delta_ma, 800, hw_cap_ma);
 	return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
 }
 
@@ -1224,8 +1296,9 @@ static void psy_poll_fn(struct work_struct *work)
 	struct power_supply *psy;
 	union power_supply_propval val;
 	bool got_soc = false, got_temp = false, got_vbat = false, got_status = false;
-	bool charging = false;
-	int cur_vbat = 4500, cur_ibat = 0;
+	bool charging = false, hard_fault = false;
+	int cur_vbat = 4500, cur_ibat = 0, cur_btemp = 480, cur_soc = 100;
+	u64 now_ns = ktime_get_boottime_ns();
 	unsigned long flags;
 
 	if (!READ_ONCE(enable))
@@ -1234,22 +1307,31 @@ static void psy_poll_fn(struct work_struct *work)
 	psy = power_supply_get_by_name("battery");
 	if (psy) {
 		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_CAPACITY, &val) == 0) {
-			atomic_set(&g_cached_soc, val.intval);
+			cur_soc = val.intval;
+			atomic_set(&g_cached_soc, cur_soc);
 			got_soc = true;
 		}
 		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val) == 0) {
-			atomic_set(&g_cached_btemp, val.intval);
-			got_temp = true;
+			cur_btemp = val.intval;
+			if (cur_btemp >= -100 && cur_btemp <= 850) {
+				atomic_set(&g_cached_btemp, cur_btemp);
+				atomic64_set(&g_btemp_ts_ns, (s64)now_ns);
+				got_temp = true;
+			}
 		}
 		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val) == 0) {
 			int mv = val.intval > 100000 ? (val.intval / 1000) : val.intval;
 
-			if (mv > 5500)
+			if (mv > 5500) {
+				atomic_set(&g_is_dual_cell, 1);
 				mv /= 2;
+			} else if (mv >= 2500) {
+				atomic_set(&g_is_dual_cell, 0);
+			}
 			if (mv >= 2500 && mv <= 5000) {
 				cur_vbat = mv;
 				atomic_set(&g_cached_vbat, mv);
-				atomic64_set(&g_vbat_ts_ns, (s64)ktime_get_boottime_ns());
+				atomic64_set(&g_vbat_ts_ns, (s64)now_ns);
 				got_vbat = true;
 			}
 		}
@@ -1294,6 +1376,8 @@ static void psy_poll_fn(struct work_struct *work)
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
 
 	if (!charging) {
+		atomic_set(&g_safe_bypass, 1);
+		g_bypass_clear_ticks = 0;
 		if (++g_unplug_ticks >= 2) {
 			atomic_set(&sm_stemp_latched, 0);
 			atomic_set(&sm_btemp_latched, 0);
@@ -1303,14 +1387,45 @@ static void psy_poll_fn(struct work_struct *work)
 			tune_unlock(flags);
 		}
 	} else {
-		g_unplug_ticks = 0;
-		if (got_temp) {
-			int st = atomic_read(&g_cached_shell_temp);
-			int bt = atomic_read(&g_cached_btemp);
+		int st = atomic_read(&g_cached_shell_temp);
+		int bt = atomic_read(&g_cached_btemp);
+		int ap_t = atomic_read(&g_cached_ap_temp);
+		int ap_ceil = READ_ONCE(ap_max_temp);
+		int stop_s = READ_ONCE(g_active_cfg.stop_soc);
+		u64 bt_ts = (u64)atomic64_read(&g_btemp_ts_ns);
+		u64 vb_ts = (u64)atomic64_read(&g_vbat_ts_ns);
+		u64 ap_ts = (u64)atomic64_read(&g_ap_ts_ns);
 
-			if (st <= 0 || st > 750)
-				st = bt;
-			temp_cooldown_active(st, bt);
+		g_unplug_ticks = 0;
+		if (st <= 0 || st > 750)
+			st = bt;
+
+		/* 刚性安全监督器：传感器异常/超时、红线锁存、AP超限、高电量截止任一命中即原子旁路 */
+		if (!got_soc || !got_temp || !got_vbat ||
+		    (now_ns >= bt_ts && (now_ns - bt_ts) > 10000000000ULL) ||
+		    (now_ns >= vb_ts && (now_ns - vb_ts) > 10000000000ULL))
+			hard_fault = true;
+		if (temp_cooldown_active(st, bt))
+			hard_fault = true;
+		if (ap_ceil > 0 && ap_t > 100 && ap_t <= 1050 &&
+		    ap_ts != 0 && now_ns >= ap_ts && (now_ns - ap_ts) < 10000000000ULL &&
+		    ap_t >= ap_ceil)
+			hard_fault = true;
+		if (stop_s < 100 && (cur_soc >= stop_s || (READ_ONCE(sm_soc_latched) && cur_soc > stop_s - 3)))
+			hard_fault = true;
+
+		if (hard_fault) {
+			atomic_set(&g_safe_bypass, 1);
+			g_bypass_clear_ticks = 0;
+			tune_lock(&flags);
+			fas_limit_reason = LIMIT_SAFE_BYPASS;
+			tune_unlock(flags);
+		} else if (atomic_read(&g_safe_bypass)) {
+			/* 从安全旁路恢复需连续稳定 3 个周期防抖（刚插电首次快速就绪） */
+			if (++g_bypass_clear_ticks >= 3 || fas_out_ma == 0) {
+				atomic_set(&g_safe_bypass, 0);
+				g_bypass_clear_ticks = 0;
+			}
 		}
 	}
 
@@ -1337,10 +1452,13 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		cancel_delayed_work_sync(&psy_poll_dw);
 		atomic_set(&g_psy_valid, 0);
 		atomic_set(&g_cached_charging, 0);
+		atomic_set(&g_safe_bypass, 1);
 		atomic_set(&g_cached_vbat, 4500);
 		atomic_set(&g_cached_ibat_ma, 0);
 		atomic_set(&g_cached_pwr_mw, 0);
 		atomic_set(&g_vbat_valid, 0);
+		g_unplug_ticks = 0;
+		g_bypass_clear_ticks = 0;
 		tune_lock(&flags);
 		fas_reset_locked();
 		tune_unlock(flags);
@@ -1579,7 +1697,7 @@ static int status_get(char *buf, const struct kernel_param *kp)
 	int n = 0;
 	unsigned long flags;
 	int ready, min_l, max_l, smax, idx, ltemp, lout;
-	int cmode, ttemp, pprof, fslope, fext;
+	int cmode, ttemp, pprof, fslope, fext, flimit, fieq;
 
 	tune_lock(&flags);
 	{
@@ -1597,7 +1715,9 @@ static int status_get(char *buf, const struct kernel_param *kp)
 	ltemp = sm_last_temp;
 	lout = sm_last_out;
 	fslope = fas_slope;
-	fext = fas_ext_heat ? 1 : 0;
+	fext = fas_ext_heat;
+	flimit = atomic_read(&g_safe_bypass) ? LIMIT_SAFE_BYPASS : fas_limit_reason;
+	fieq = fas_ieq_ma;
 	tune_unlock(flags);
 
 	n += int_str(buf + n, (kp_ok || puc_kp_ok || voocphy_kp_ok) ? 1 : 0);
@@ -1631,6 +1751,10 @@ static int status_get(char *buf, const struct kernel_param *kp)
 	n += int_str(buf + n, atomic_read(&g_cached_pwr_mw));
 	buf[n++] = ' ';
 	n += int_str(buf + n, fext);
+	buf[n++] = ' ';
+	n += int_str(buf + n, flimit);
+	buf[n++] = ' ';
+	n += int_str(buf + n, fieq);
 	buf[n++] = '\n';
 	return n;
 }
@@ -1832,7 +1956,8 @@ static int cgcl_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 		if (ret < 0 || !kaddr_valid(ctx->out_ptr) || (ctx->out_ptr & 3))
 			return 0;
-		if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
+		if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
+		    !atomic_read(&g_cached_charging) || atomic_read(&g_safe_bypass))
 			return 0;
 		soc = atomic_read(&g_cached_soc);
 		btemp = atomic_read(&g_cached_btemp);
@@ -2005,7 +2130,8 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	int soc, btemp, vbat, raw_stemp, stemp, target_ma, target_100, hw_cap_100;
 	u32 temp_curr = 0, spec_curr = 0, cur_max = 0, ap_curr = 0, full_lim = 0;
 
-	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
+	    !atomic_read(&g_cached_charging) || atomic_read(&g_safe_bypass))
 		return 0;
 	if (atomic_read(&g_vp_canary) < 0)
 		return 0;
@@ -2177,7 +2303,32 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 
 	if (regs_return_value(regs) != 0)
 		return 0;
-	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
+	if (!ctx->tz || !ctx->temp || !kaddr_valid((unsigned long)ctx->temp))
+		return 0;
+	{
+		const char *tz_type;
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+		tz_type = thermal_zone_device_type(ctx->tz);
+#else
+		tz_type = ctx->tz->type;
+#endif
+		if (!tz_type ||
+		    (strcmp(tz_type, "ap_ntc") != 0 &&
+		     strcmp(tz_type, "sys-therm-0") != 0 &&
+		     strcmp(tz_type, "pm7550ba_tz") != 0))
+			return 0;
+	}
+
+	/* 始终先记录未篡改的真实 AP 温度与时间戳，确保安全监督器与冷却恢复永不自污染 */
+	t = READ_ONCE(*ctx->temp);
+	if (t > 10000 && t <= 105000) {
+		atomic_set(&g_cached_ap_temp, t / 100);
+		atomic64_set(&g_ap_ts_ns, (s64)ktime_get_boottime_ns());
+	}
+
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
+	    !atomic_read(&g_cached_charging) || atomic_read(&g_safe_bypass))
 		return 0;
 
 	soc = atomic_read(&g_cached_soc);
@@ -2196,27 +2347,6 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		ceil = 450;
 	if (ceil > 750)
 		ceil = 750;
-	if (!ctx->tz || !ctx->temp || !kaddr_valid((unsigned long)ctx->temp))
-		return 0;
-	{
-		const char *tz_type;
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
-		tz_type = thermal_zone_device_type(ctx->tz);
-#else
-		tz_type = ctx->tz->type;
-#endif
-		if (!tz_type ||
-		    (strcmp(tz_type, "ap_ntc") != 0 &&
-		     strcmp(tz_type, "sys-therm-0") != 0 &&
-		     strcmp(tz_type, "pm7550ba_tz") != 0))
-			return 0;
-	}
-	t = READ_ONCE(*ctx->temp);
-	if (t > 10000 && t <= 105000) {
-		atomic_set(&g_cached_ap_temp, t / 100);
-		atomic64_set(&g_ap_ts_ns, (s64)ktime_get_boottime_ns());
-	}
 	if (t < ceil * 100)
 		WRITE_ONCE(*ctx->temp, 35000);
 	return 0;
@@ -2309,7 +2439,8 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	bool is_vooc_allow, is_vooc_disable, is_cool_down;
 
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
-	    !atomic_read(&g_cached_charging) || !kaddr_valid(client_ptr))
+	    !atomic_read(&g_cached_charging) || atomic_read(&g_safe_bypass) ||
+	    !kaddr_valid(client_ptr))
 		return 0;
 
 	soc = atomic_read(&g_cached_soc);
@@ -2383,10 +2514,13 @@ static int shell_temp_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	int t, soc, btemp, stop_s;
 
 	t = (int)regs_return_value(regs);
-	if (t > 0 && t <= 800)
+	if (t > 0 && t <= 800) {
 		atomic_set(&g_cached_shell_temp, t);
+		atomic64_set(&g_shell_ts_ns, (s64)ktime_get_boottime_ns());
+	}
 
-	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
+	    !atomic_read(&g_cached_charging) || atomic_read(&g_safe_bypass))
 		return 0;
 
 	btemp = atomic_read(&g_cached_btemp);
