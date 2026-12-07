@@ -983,6 +983,7 @@ static int fas_out_ma;     /* 高精度内部输出 (mA, 800..12000) */
 static int fas_err_int;    /* 抗饱和积分项 (0.1C * 步数, clamp [-600, 600]) */
 static int fas_slope;      /* 当前 12s 滑窗主导温升斜率 (0.1C/min) */
 static bool fas_ext_heat;  /* 外部热扰动标志（如边玩大型游戏边充） */
+static int g_unplug_ticks; /* 连续非充电计数（防 SVOOC 握手切换 1 拍抖动误清状态） */
 
 static void fas_reset_locked(void)
 {
@@ -1024,8 +1025,11 @@ static void fas_push_sample_locked(u64 now_ns, int raw_stemp, int btemp)
 		return;
 	dt_ns = now_ns - oldest->ts_ns;
 	dt_s = (int)(dt_ns / 1000000000ULL);
-	if (dt_s < 2)
+	/* 至少累计 8 秒窗口再计算斜率，避免刚插电 2s 内 0.1°C 量化步进放大成虚假 +4~6°C/分尖峰 */
+	if (dt_s < 8) {
+		fas_slope = 0;
 		return;
+	}
 
 	sl_b = ((btemp - oldest->btemp) * 60) / dt_s;
 	if (raw_stemp > 0 && raw_stemp <= 750 && oldest->stemp > 0 && oldest->stemp <= 750) {
@@ -1056,7 +1060,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	fas_push_sample_locked(now_ns, raw_stemp, btemp);
 
 	if (fas_out_ma <= 0) {
-		int init_100 = (cur_max_100 >= 8 && cur_max_100 <= hw_cap_100) ?
+		int init_100 = (cur_max_100 >= 25 && cur_max_100 <= hw_cap_100) ?
 			       cur_max_100 : hw_cap_100;
 		fas_out_ma = init_100 * 100;
 		fas_last_ts_ns = now_ns;
@@ -1103,14 +1107,14 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 			e = e_ap;
 	}
 
-	/* 2. 表观发热/功率比 k_obs 检测外部热扰动（例如边玩大型游戏边充） */
+	/* 2. 表观发热/功率比 k_obs 检测外部热扰动（仅在距离目标 <=1.5°C 且斜率显著陡峭时触发，避免低温段误锁） */
 	pwr_mw = atomic_read(&g_cached_pwr_mw);
 	pwr_w = pwr_mw / 1000;
-	if (pwr_w < 5)
-		pwr_w = 5;
-	if (fas_slope >= 12 && ((fas_slope * 100) / pwr_w) >= 75) {
+	if (pwr_w < 10)
+		pwr_w = 10;
+	if (e <= 15 && fas_slope >= 18 && ((fas_slope * 100) / pwr_w) >= 90) {
 		fas_ext_heat = true;
-	} else if (fas_ext_heat && fas_slope <= 3 && e >= 5) {
+	} else if (fas_ext_heat && (e >= 15 || fas_slope <= 10)) {
 		fas_ext_heat = false;
 		if (fas_err_int < 0)
 			fas_err_int /= 2;
@@ -1120,14 +1124,17 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	prof = clamp(g_active_cfg.pid_profile, 0, 2);
 	if (prof == 0) {
 		k_pu = 12; k_po = 28; k_i = 2; k_d = 18;
-		slew_up = 100; slew_dn = 300;
+		slew_up = 150; slew_dn = 300;
 	} else if (prof == 2) {
 		k_pu = 28; k_po = 42; k_i = 4; k_d = 10;
-		slew_up = 300; slew_dn = 300;
+		slew_up = 350; slew_dn = 300;
 	} else {
 		k_pu = 18; k_po = 36; k_i = 3; k_d = 14;
-		slew_up = 200; slew_dn = 300;
+		slew_up = 250; slew_dn = 300;
 	}
+	/* 低温冷启动段（距目标 >= 2.0°C）：放宽爬坡步幅快速拉满，接近目标再切精细平滑 */
+	if (e >= 20 && slew_up < 500)
+		slew_up = 500;
 
 	p_term = (e >= 0) ? (k_pu * e) : (k_po * e);
 	d_term = -k_d * fas_slope;
@@ -1266,19 +1273,24 @@ static void psy_poll_fn(struct work_struct *work)
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
 
 	if (!charging) {
-		atomic_set(&sm_stemp_latched, 0);
-		atomic_set(&sm_btemp_latched, 0);
-		atomic_set(&g_cached_shell_temp, 0);
-		tune_lock(&flags);
-		fas_reset_locked();
-		tune_unlock(flags);
-	} else if (got_temp) {
-		int st = atomic_read(&g_cached_shell_temp);
-		int bt = atomic_read(&g_cached_btemp);
+		if (++g_unplug_ticks >= 2) {
+			atomic_set(&sm_stemp_latched, 0);
+			atomic_set(&sm_btemp_latched, 0);
+			atomic_set(&g_cached_shell_temp, 0);
+			tune_lock(&flags);
+			fas_reset_locked();
+			tune_unlock(flags);
+		}
+	} else {
+		g_unplug_ticks = 0;
+		if (got_temp) {
+			int st = atomic_read(&g_cached_shell_temp);
+			int bt = atomic_read(&g_cached_btemp);
 
-		if (st <= 0 || st > 750)
-			st = bt;
-		temp_cooldown_active(st, bt);
+			if (st <= 0 || st > 750)
+				st = bt;
+			temp_cooldown_active(st, bt);
+		}
 	}
 
 	if (READ_ONCE(enable) && !atomic_read(&g_unloading))
