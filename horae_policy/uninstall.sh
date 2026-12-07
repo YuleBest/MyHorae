@@ -35,7 +35,7 @@ if [ "${DRY_SKIP_SYS:-0}" = "1" ]; then
 fi
 
 # 2. 清理模块工作目录与运行时节点状态
-for vn in COOL_DOWN VOOC_CURR PPS_CURR UFCS_CURR WIRED_FCC FCC; do
+for vn in COOL_DOWN VOOC_CURR PPS_CURR UFCS_CURR WIRED_FCC FCC UFCS_DISABLE PPS_DISABLE VOOC_DISABLE; do
     if [ -e "/proc/oplus-votable/$vn/force_active" ]; then
         chmod 0644 "/proc/oplus-votable/$vn/force_active" 2>/dev/null
         echo 0 > "/proc/oplus-votable/$vn/force_active" 2>/dev/null

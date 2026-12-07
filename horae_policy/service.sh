@@ -38,6 +38,13 @@ if [ -f "$MODDIR/remove" ] || [ -f "$MODDIR/disable" ]; then
     dumpsys horae config >/dev/null 2>&1
     pkill -f "vendor\.oplus\.hardware\.charger.*service" 2>/dev/null
     [ -x /vendor/bin/thermal_intf ] && sh "$MODDIR/webroot/chg_ctl.sh" mtk_enable >/dev/null 2>&1
+    for _vn in UFCS_DISABLE PPS_DISABLE VOOC_DISABLE; do
+        if [ -e "/proc/oplus-votable/$_vn/force_active" ]; then
+            chmod 0644 "/proc/oplus-votable/$_vn/force_active" 2>/dev/null
+            echo 0 > "/proc/oplus-votable/$_vn/force_active" 2>/dev/null
+            chmod 0444 "/proc/oplus-votable/$_vn/force_active" 2>/dev/null
+        fi
+    done
     if [ -w /sys/module/svooc_tune/parameters/enable ]; then
         echo 0 > /sys/module/svooc_tune/parameters/enable 2>/dev/null
     fi

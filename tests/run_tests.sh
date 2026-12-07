@@ -282,6 +282,32 @@ else
     fail "T10 resolve_vot_active_src mismatch: got '$T10_RES'"
 fi
 
+# ------------------------------------------------------------
+# T11: PROTO_MODE 白名单解析与越界拦截测试
+# ------------------------------------------------------------
+CONF_PMODE="$TMP_DIR/proto_mode.conf"
+printf 'PROTO_MODE=2\n' > "$CONF_PMODE"
+T11_OK=$(
+    SVOOC_CONF="$CONF_PMODE"
+    PROTO_MODE=0
+    . "$MOD_DIR/webroot/features/svooc.sh"
+    load_svooc_conf
+    echo "$PROTO_MODE"
+)
+printf 'PROTO_MODE=9\n' > "$CONF_PMODE"
+T11_BAD=$(
+    SVOOC_CONF="$CONF_PMODE"
+    PROTO_MODE=1
+    . "$MOD_DIR/webroot/features/svooc.sh"
+    load_svooc_conf
+    echo "$PROTO_MODE"
+)
+if [ "$T11_OK" = "2" ] && [ "$T11_BAD" = "1" ]; then
+    pass "T11 load_svooc_conf accepts valid PROTO_MODE (0..4) and rejects out-of-range values"
+else
+    fail "T11 PROTO_MODE allowlist test failed: ok='$T11_OK' bad='$T11_BAD'"
+fi
+
 log_line "========================================"
 log_line "Summary: PASS=$PASS  FAIL=$FAIL"
 
