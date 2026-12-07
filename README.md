@@ -54,6 +54,7 @@ sh /data/adb/modules/horae_policy/webroot/chg_ctl.sh diag
 MyHorae/
 ├── AGENTS.md                        # 工程红线与 AI 协作规范
 ├── docs/KO_ADAPTATION.md            # svooc_tune.ko 跨内核矩阵、Hook 原理与新内核适配指南
+├── docs/OPPO_CHARGING_THERMAL_ARCH.md # OPPO 四层充电温控架构与瓶颈排障详解
 ├── 源码说明.md                       # 源码结构与本地打包说明
 ├── tests/run_tests.sh               # 离线自动化回归测试套件（接入 CI）
 ├── svooc_tune_src/                  # SVOOC 温控微调内核模块 (C / GKI ARM64)

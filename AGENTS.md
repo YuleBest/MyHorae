@@ -15,7 +15,8 @@ MyHorae/
 ├── svooc_tune_src/                  # SVOOC 温控微调内核模块 (C / GKI ARM64)
 ├── chg_rust/                        # Rust 侧原生工具源码
 ├── docs/
-│   └── KO_ADAPTATION.md             # svooc_tune.ko 跨内核矩阵、Hook 原理与新内核适配指南
+│   ├── KO_ADAPTATION.md             # svooc_tune.ko 跨内核矩阵、Hook 原理与新内核适配指南
+│   └── OPPO_CHARGING_THERMAL_ARCH.md # OPPO 四层充电温控架构、节点与瓶颈定位详解
 ├── tests/
 │   └── run_tests.sh                 # 离线自动化回归测试套件（接入 CI）
 └── horae_policy/                    # 最终打包的 KernelSU / Magisk / APatch 模块目录
