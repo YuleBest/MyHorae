@@ -2115,16 +2115,19 @@ function chgGetLiveShellTempDeci(s) {
 function chgFormatProtocol(s) {
   if (!s || Number(s.usb_online) === 0) return '未充电';
   const ft = Number(s.fast_type) || 0;
+  const ping = Number(s.pps_ing) || 0;
+  const ving = Number(s.vooc_ing) || 0;
   const sub = String(s.usb_sub || '').toUpperCase();
   const typ = String(s.usb_type || '').toUpperCase();
   const vsrc = String(s.vot_src || '').toUpperCase();
-  if (sub.includes('UFCS') || typ.includes('UFCS') || vsrc === 'UFCS_CURR') return 'UFCS';
-  if (Number(s.pps_ing) === 1 || sub.includes('PPS') || typ.includes('PPS') || vsrc === 'PPS_CURR') return 'PPS';
-  if (Number(s.vooc_ing) === 1) return ft === 1 ? 'VOOC' : 'SVOOC';
-  if (sub === 'PD' || sub === 'PD_DRP' || typ === 'USB_PD') return 'PD';
-  if (sub.includes('QC') || typ.includes('QC') || typ === 'USB_HVDCP' || typ === 'USB_HVDCP_3') return 'QC';
+  if (ping === 3 || ping === 4 || sub.includes('UFCS') || typ.includes('UFCS') || vsrc === 'UFCS_CURR' || (ving !== 1 && ft === 6)) return 'UFCS';
+  if (ping === 1 || ping === 2 || sub.includes('PPS') || typ.includes('PPS') || vsrc === 'PPS_CURR' || (ving !== 1 && ft === 5)) return 'PPS';
+  if (ving === 1) return ft === 1 ? 'VOOC' : 'SVOOC';
+  if (ping === 5 || ping === 6) return 'SVOOC';
+  if (sub === 'PD' || sub === 'PD_DRP' || typ === 'USB_PD' || (ving !== 1 && ft === 3)) return 'PD';
+  if (sub.includes('QC') || typ.includes('QC') || typ === 'USB_HVDCP' || typ === 'USB_HVDCP_3' || (ving !== 1 && ft === 4)) return 'QC';
   if (ft === 1) return 'VOOC';
-  if (ft >= 2 && (sub === 'DCP' || typ === 'USB_DCP' || sub === '')) return 'SVOOC';
+  if ((ft === 2 || ft >= 0x11) && (sub === 'DCP' || typ === 'USB_DCP' || sub === '')) return 'SVOOC';
   if (sub === 'DCP' || typ === 'USB_DCP') return 'DCP';
   if (sub === 'CDP' || typ === 'USB_CDP') return 'CDP';
   if (sub === 'SDP' || typ === 'USB') return 'SDP';

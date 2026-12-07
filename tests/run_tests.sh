@@ -257,6 +257,31 @@ else
     fail "T9 svooc_extract_curve_proto mismatch: got '$T9_RES'"
 fi
 
+# ------------------------------------------------------------
+# T10: resolve_vot_active_src() 协议与 Votable 源选择测试（含 UFCS/DCP 误判回归）
+# ------------------------------------------------------------
+SIM_VOT="$TMP_DIR/sim_vot"
+mkdir -p "$SIM_VOT/UFCS_CURR" "$SIM_VOT/PPS_CURR" "$SIM_VOT/VOOC_CURR" "$SIM_VOT/WIRED_FCC"
+for _vn in UFCS_CURR PPS_CURR VOOC_CURR WIRED_FCC; do
+    : > "$SIM_VOT/$_vn/status"
+done
+
+T10_RES=$(
+    . "$MOD_DIR/webroot/features/status.sh"
+    _a=$(resolve_vot_active_src "DCP" "3" "0" "6" "" "$SIM_VOT")
+    _b=$(resolve_vot_active_src "DCP" "4" "0" "6" "" "$SIM_VOT")
+    _c=$(resolve_vot_active_src "DCP" "0" "0" "6" "" "$SIM_VOT")
+    _d=$(resolve_vot_active_src "DCP" "2" "0" "5" "" "$SIM_VOT")
+    _e=$(resolve_vot_active_src "DCP" "0" "1" "2" "" "$SIM_VOT")
+    _f=$(resolve_vot_active_src "DCP" "0" "0" "0" "" "$SIM_VOT")
+    echo "${_a}|${_b}|${_c}|${_d}|${_e}|${_f}"
+)
+if [ "$T10_RES" = "UFCS_CURR|UFCS_CURR|UFCS_CURR|PPS_CURR|VOOC_CURR|WIRED_FCC" ]; then
+    pass "T10 resolve_vot_active_src selects UFCS_CURR/PPS_CURR/VOOC_CURR accurately even when usb_sub is DCP"
+else
+    fail "T10 resolve_vot_active_src mismatch: got '$T10_RES'"
+fi
+
 log_line "========================================"
 log_line "Summary: PASS=$PASS  FAIL=$FAIL"
 

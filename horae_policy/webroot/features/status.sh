@@ -10,6 +10,43 @@ num_or() {
     esac
 }
 
+resolve_vot_active_src() {
+    _r_sub="$1"
+    _r_ping="${2:-0}"
+    _r_ving="${3:-0}"
+    _r_fast="${4:-0}"
+    _r_vname="$5"
+    _r_root="${6:-/proc/oplus-votable}"
+
+    _r_is_ufcs=0
+    case "$_r_sub" in
+        *UFCS*|*ufcs*) _r_is_ufcs=1 ;;
+    esac
+    if [ "$_r_ping" = "3" ] || [ "$_r_ping" = "4" ] || { [ "$_r_fast" = "6" ] && [ "$_r_ving" != "1" ]; }; then
+        _r_is_ufcs=1
+    fi
+
+    _r_is_pps=0
+    case "$_r_sub" in
+        *PPS*|*pps*) _r_is_pps=1 ;;
+    esac
+    if [ "$_r_ping" = "1" ] || [ "$_r_ping" = "2" ] || { [ "$_r_fast" = "5" ] && [ "$_r_ving" != "1" ]; }; then
+        _r_is_pps=1
+    fi
+
+    if [ "$_r_is_ufcs" = "1" ] && [ -r "$_r_root/UFCS_CURR/status" ]; then
+        echo "UFCS_CURR"
+    elif [ "$_r_is_pps" = "1" ] && [ -r "$_r_root/PPS_CURR/status" ]; then
+        echo "PPS_CURR"
+    elif { [ "$_r_ving" = "1" ] || [ "$_r_ping" = "5" ] || [ "$_r_ping" = "6" ]; } && [ -r "$_r_root/VOOC_CURR/status" ]; then
+        echo "VOOC_CURR"
+    elif [ ! -r "$_r_root/WIRED_FCC/status" ] && [ -n "$_r_vname" ]; then
+        echo "$_r_vname"
+    else
+        echo "WIRED_FCC"
+    fi
+}
+
 cmd_status() {
     PID=$(find_charger_pid)
     INJECTED="false"
@@ -122,16 +159,7 @@ EOF
     fi
     IBUS="${CP_IBUS:-${USB_IBUS:-0}}"
 
-    VOT_ACTIVE_SRC="WIRED_FCC"
-    if [ "${USB_SUB:-}" = "UFCS" ] && [ -r /proc/oplus-votable/UFCS_CURR/status ]; then
-        VOT_ACTIVE_SRC="UFCS_CURR"
-    elif [ "${PPS_ING:-0}" = "1" ] && [ -r /proc/oplus-votable/PPS_CURR/status ]; then
-        VOT_ACTIVE_SRC="PPS_CURR"
-    elif [ "${VOOC_ING:-0}" = "1" ] && [ -r /proc/oplus-votable/VOOC_CURR/status ]; then
-        VOT_ACTIVE_SRC="VOOC_CURR"
-    elif [ ! -r /proc/oplus-votable/WIRED_FCC/status ] && [ -n "$CHG_VNAME" ]; then
-        VOT_ACTIVE_SRC="$CHG_VNAME"
-    fi
+    VOT_ACTIVE_SRC=$(resolve_vot_active_src "${USB_SUB:-}" "${PPS_ING:-0}" "${VOOC_ING:-0}" "${FAST:-0}" "$CHG_VNAME")
     VOT_ITEMS=""
     if [ -r "/proc/oplus-votable/$VOT_ACTIVE_SRC/status" ]; then
         VOT_ITEMS=$(cat "/proc/oplus-votable/$VOT_ACTIVE_SRC/status" 2>/dev/null | awk '
