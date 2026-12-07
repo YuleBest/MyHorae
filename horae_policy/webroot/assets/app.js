@@ -2207,6 +2207,17 @@ function chgRenderMetrics() {
   }
   const vbatEl = $('chgMVbat');
   if (vbatEl) vbatEl.textContent = vbat > 0 ? ((vbat / 1000).toFixed(2) + ' V') : '-- V';
+  const cycWrap = $('chgMCycleWrap');
+  const cycEl = $('chgMCycle');
+  if (cycWrap && cycEl) {
+    const cyc = chgLastStatus.cycle_count !== undefined ? Number(chgLastStatus.cycle_count) : -1;
+    if (Number.isFinite(cyc) && cyc >= 0) {
+      cycEl.textContent = cyc + '次';
+      cycWrap.style.display = 'inline-flex';
+    } else {
+      cycWrap.style.display = 'none';
+    }
+  }
 
   const protoEl = $('chgMProto');
   if (protoEl) {
@@ -4233,4 +4244,25 @@ function lgSetWallDim(v) {
   } catch (e) {}
   const themeObs = new MutationObserver(lgUpdateWallScrim);
   themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+})();
+
+function openWelcomeModal() {
+  const m = $('welcomeModal');
+  if (m) m.classList.add('open');
+}
+
+function closeWelcomeModal() {
+  const m = $('welcomeModal');
+  if (m) m.classList.remove('open');
+  try { localStorage.setItem('myhorae_welcome_v1', '1'); } catch (e) {}
+}
+
+(function maybeShowWelcomeModal() {
+  try {
+    if (localStorage.getItem('myhorae_welcome_v1') !== '1') {
+      openWelcomeModal();
+    }
+  } catch (e) {
+    openWelcomeModal();
+  }
 })();

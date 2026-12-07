@@ -64,6 +64,8 @@ cmd_status() {
     else
         SOC=0
     fi
+    CYCLE_CNT=$(num_or "$(cat /sys/class/power_supply/battery/cycle_count 2>/dev/null | tr -d '\r\n ')" -1)
+    [ "$CYCLE_CNT" -lt 0 ] && CYCLE_CNT=$(num_or "$(cat /sys/class/oplus_chg/battery/battery_cc 2>/dev/null | tr -d '\r\n ')" -1)
     CURR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null || echo 0)
     COOL=$(cat /sys/class/oplus_chg/battery/cool_down 2>/dev/null || echo 0)
     FAST=$(cat /sys/class/oplus_chg/usb/fast_chg_type 2>/dev/null || echo 0)
@@ -363,8 +365,8 @@ EOF
     fi
     NEGO_PWR=$(num_or "$NEGO_PWR" 0)
 
-    printf '{"pid":"%s","injected":%s,"temp":%s,"shell_temp":%s,"vbat":%s,"soc":%s,"chip_soc":%s,"curr":%s,"vbus":%s,"ibus":%s,"nego_pwr":%s,"cool_down":%s,"fast_type":%s,"usb_online":%s,"usb_type":"%s","usb_sub":"%s","vooc_eff":"%s","wired_eff":"%s","has_default":%s,"has_hyper":%s,"mtk_supported":%s,"mtk_pid":"%s","mtk_injected":%s,"mtk_chg_disabled":%s,"ap_ntc":%s,"mtk_cooler_state":%s,"votable_supported":%s,"votable_writable":%s,"cd_force_active":%s,"cd_force_val":%s,"cd_eff":"%s","chg_vname":"%s","chg_force_active":%s,"chg_force_val":%s,"chg_eff":"%s","vooc_ing":%s,"pps_ing":%s,"vp_votes":"%s","vot_src":"%s","vot_items":"%s","sv_ko":%s,"sv_loaded":%s,"sv_en":%s,"sv_ready":%s,"sv_min":%s,"sv_max":%s,"sv_smax":%s,"sv_idx":%s,"sv_temp":%s,"sv_out":%s,"sv_steps":"%s","sv_hold":%s,"sv_hyst":%s,"sv_slope":%s,"sv_safe":%s,"sv_btemp":%s,"sv_cool":%s,"sv_soc":%s,"sv_ap":%s,"sv_led":%s,"sv_smart":%s,"sv_full":%s,"sv_mode":%s,"sv_target_t":%s,"sv_pid_prof":%s,"sv_proto":%s,"sv_slope_now":%s,"sv_pwr_mw":%s,"sv_ext_heat":%s,"sv_limit_reason":%s,"sv_ieq_ma":%s,"sv_vp_ok":%s,"sv_ko_tag":"%s"}\n' \
-        "$PID" "$INJECTED" "$TEMP" "$SHELL_TEMP" "$VBAT" "$SOC" "$CHIP_SOC" "$CURR" "$USB_VBUS" "$IBUS" "$NEGO_PWR" "$COOL" "$FAST" "$USB_ONLINE" "$USB_TYPE" "$USB_SUB" "${VOOC_EFF:-0}" "${WIRED_EFF:-0}" "$HAS_DEFAULT" "$HAS_HYPER" \
+    printf '{"pid":"%s","injected":%s,"temp":%s,"shell_temp":%s,"vbat":%s,"soc":%s,"chip_soc":%s,"cycle_count":%s,"curr":%s,"vbus":%s,"ibus":%s,"nego_pwr":%s,"cool_down":%s,"fast_type":%s,"usb_online":%s,"usb_type":"%s","usb_sub":"%s","vooc_eff":"%s","wired_eff":"%s","has_default":%s,"has_hyper":%s,"mtk_supported":%s,"mtk_pid":"%s","mtk_injected":%s,"mtk_chg_disabled":%s,"ap_ntc":%s,"mtk_cooler_state":%s,"votable_supported":%s,"votable_writable":%s,"cd_force_active":%s,"cd_force_val":%s,"cd_eff":"%s","chg_vname":"%s","chg_force_active":%s,"chg_force_val":%s,"chg_eff":"%s","vooc_ing":%s,"pps_ing":%s,"vp_votes":"%s","vot_src":"%s","vot_items":"%s","sv_ko":%s,"sv_loaded":%s,"sv_en":%s,"sv_ready":%s,"sv_min":%s,"sv_max":%s,"sv_smax":%s,"sv_idx":%s,"sv_temp":%s,"sv_out":%s,"sv_steps":"%s","sv_hold":%s,"sv_hyst":%s,"sv_slope":%s,"sv_safe":%s,"sv_btemp":%s,"sv_cool":%s,"sv_soc":%s,"sv_ap":%s,"sv_led":%s,"sv_smart":%s,"sv_full":%s,"sv_mode":%s,"sv_target_t":%s,"sv_pid_prof":%s,"sv_proto":%s,"sv_slope_now":%s,"sv_pwr_mw":%s,"sv_ext_heat":%s,"sv_limit_reason":%s,"sv_ieq_ma":%s,"sv_vp_ok":%s,"sv_ko_tag":"%s"}\n' \
+        "$PID" "$INJECTED" "$TEMP" "$SHELL_TEMP" "$VBAT" "$SOC" "$CHIP_SOC" "$CYCLE_CNT" "$CURR" "$USB_VBUS" "$IBUS" "$NEGO_PWR" "$COOL" "$FAST" "$USB_ONLINE" "$USB_TYPE" "$USB_SUB" "${VOOC_EFF:-0}" "${WIRED_EFF:-0}" "$HAS_DEFAULT" "$HAS_HYPER" \
         "$MTK_SUP" "$MTK_PID" "$MTK_INJ" "$MTK_DIS" "$AP_NTC" "$MTK_COOL_STATE" \
         "$VOT_SUP" "$VOT_WR" "$CD_ACT" "$CD_VAL" "$CD_EFF" "$CHG_VNAME" "$CHG_VACT" "$CHG_VVAL" "$CHG_VEFF" \
         "$VOOC_ING" "$PPS_ING" "$VP_VOTES" "$VOT_ACTIVE_SRC" "$VOT_ITEMS" \

@@ -470,6 +470,10 @@
             <span class="chg-temp-lbl">壳温</span>
             <span class="chg-temp-val" id="chgMShellTemp">--°C</span>
           </span>
+          <span class="chg-temp-item" id="chgMCycleWrap" style="display:none">
+            <span class="chg-temp-lbl">循环</span>
+            <span class="chg-temp-val" id="chgMCycle">--</span>
+          </span>
         </div>
         <span class="chg-bottleneck" id="chgBottleneckPill">等待检测</span>
       </div>
@@ -877,26 +881,48 @@
   <div class="md-modal">
     <div class="modal-hdr">
       <div>
-        <div class="modal-title">充电调参指南与限流排查</div>
-        <div class="modal-sub">充电功率由多方协同仲裁，找准瓶颈再调参</div>
+        <div class="modal-title">充电调度指南与模式说明</div>
+        <div class="modal-sub">理解两种调度模式与五重安全红线，找准瓶颈再调参</div>
       </div>
     </div>
-    <div style="background:var(--md-surface-container);border-radius:16px;padding:13px 14px;font-size:12.5px;line-height:1.7;color:var(--md-on-surface-variant);margin-bottom:14px">
-      充电电流遵循<b style="color:var(--md-on-surface)">“木桶效应”</b>，由以下环节共同决定（取最严的限制）：
-      <div style="margin-top:7px">① <b style="color:var(--md-on-surface)">极速曲线直控（<code>voocphy</code>）</b>：本模块将充电曲线持久化在 <code>/data/adb/horae_policy/curves/</code>（优先极速表，旧机型回退普通表），由内核 <code>svooc_tune.ko</code> 直接按壳温查表与每档滞回控流，无需再劫持用户态 charger 进程。</div>
-      <div style="margin-top:7px">② <b style="color:var(--md-on-surface)">壳温 vs 电池温度</b>：电池看着只有 38~39°C，但后盖/中框壳温（<code>shell_back</code> / <code>shell_frame</code>）可能已超 43°C；Horae 与充电曲线主要盯的是<b style="color:var(--md-on-surface)">拟合壳温</b>（无壳温拟合机型与原厂一致回退电池温度）。</div>
-      <div style="margin-top:7px">③ <b style="color:var(--md-on-surface)">内核投票与智能/亮屏限流</b>：亮屏（<code>LED_ON_VOTER</code>）、智能/夜间充电（<code>BCC_VOTER</code> / <code>SLOW_CHG_VOTER</code>）、低电压误锁 <code>full_limit</code> 及天玑 <code>charger-cooler</code> 都会压低电流，可在上方开关中按需绕过（修改后需点右下角<b style="color:var(--md-on-surface)">「部署」</b>生效）。</div>
-      <div style="margin-top:7px">④ <b style="color:var(--md-on-surface)">硬件规格与安全红线</b>：硬件规格上限（<code>min(temp_curr, batt_spec_curr)</code>）、恒压段（<code>vbat ≥ 4.30V</code>）、高电量截止（<code>stop_soc</code>）、适配器握手功率及电芯高温保护（<code>batt_max_temp</code>）均由原厂与硬件严格兜底，不会越界突破。</div>
-      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--md-outline-variant)"><b style="color:var(--md-on-surface)">快速排查 &amp; 调参建议</b></div>
-      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">看曲线纵轴单位</b>：电荷泵协议（SVOOC / VOOC / PPS / UFCS）纵轴为<b style="color:var(--md-on-surface)">输入电流 (ibus)</b>，2:1 降压时入电池电流约 × 2（1:1 直充约 × 1）。</div>
-      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">看有效投票源</b>：显示 <code>BCC_VOTER</code> / <code>LED_ON_VOTER</code> 时，在上方开启对应绕过项并点「部署」即可。</div>
-      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">控温优先</b>：建议循序渐进微调，壳温上限尽量控制在 45~47°C 内；改坏了可随时切回「原厂」或点「还原」。</div>
-      <details style="margin-top:11px;padding-top:9px;border-top:1px solid var(--md-outline-variant)">
-        <summary style="cursor:pointer;font-weight:600;color:var(--md-primary)">高手详情：内核与 HAL 仲裁链路</summary>
-        <div style="margin-top:8px">Oplus 充电由内核 <b style="color:var(--md-on-surface)">oplus_chg_v2（voocphy + 策略表 + oplus-votable）</b>与用户态充电 HAL 联合仲裁：<br>1) 用户态充电 HAL（<code>vendor.oplus.hardware.charger</code>）根据壳温向 <code>COOL_DOWN (USER_VOTER)</code> 写入限流档位；<br>2) 内核 <code>oplus_chg_v2</code> 通过 <code>voocphy</code>（<code>max_curr / ap_curr / temp_curr / batt_spec_curr / full_limit</code>）、<code>cgcl</code> / <code>puc</code> 策略表和 <code>VOOC_CURR</code> / <code>PPS_CURR</code> / <code>UFCS_CURR</code> 投票汇总最终电流；<br>3) 天玑平台还会叠加 <code>thermal_core</code> 的 <code>charger-cooler</code> 与 <code>ap_ntc</code> 主板温度限制。<br>本模块通过 <code>svooc_tune.ko</code> 动态扫描挂钩 <code>voocphy</code> 按曲线直控 + MTK <code>thermal_core</code> 屏蔽协同放宽软限流，同时严守壳温、电芯温度、主板温度、高电量与硬件规格五重安全底线。</div>
-      </details>
+    <div style="background:var(--md-surface-container);border-radius:16px;padding:13px 14px;font-size:12.5px;line-height:1.7;color:var(--md-on-surface-variant);margin-bottom:14px;max-height:60vh;overflow-y:auto">
+      <div style="font-weight:700;color:var(--md-on-surface)">一、两种调度模式怎么选？</div>
+      <div style="margin-top:6px">① <b style="color:var(--md-on-surface)">FAS（温度优先 · 推荐日常/边玩边充）</b>：三通道闭环平滑控温（融合壳温 + 电芯 + 主板温度与实时温升斜率），自动贴着设定的<b style="color:var(--md-on-surface)">目标控温</b>平滑加减电流，避免功率大起大落。<br>· <b style="color:var(--md-on-surface)">控温风格</b>：<code>温柔</code>（护电池，保底 1.2A）、<code>均衡</code>（兼顾速度，保底 1.8A）、<code>激进</code>（快充优先，保底 2.2A）。</div>
+      <div style="margin-top:7px">② <b style="color:var(--md-on-surface)">探进模式（功率优先 · 推荐冲刺快充）</b>：低温段直接拉满当前协议的硬件/电压上限全力冲刺；温度越过<b style="color:var(--md-on-surface)">温控阶梯</b>阈值后立即逐档回落；待降温达到<b style="color:var(--md-on-surface)">降温回差</b>、稳定满<b style="color:var(--md-on-surface)">升档等待</b>且温升低于<b style="color:var(--md-on-surface)">温升上限</b>时，自动试探升档。</div>
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--md-outline-variant);font-weight:700;color:var(--md-on-surface)">二、为什么有时功率上不去？</div>
+      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">高压恒压段（<code>LIMIT_OEM_CV</code>）</b>：电量偏高或电芯电压达到 <code>≥ 4.32V</code> 时进入原厂恒压阶梯 <code>cur_max</code>，属于正常保护降流，不可强行突破（否则会顶穿 4.55V 触发断充掉 0W）。</div>
+      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">壳温 vs 电芯温度</b>：电荷泵发热会让后壳拟合温度高于电池温度；若壳温逼近目标/红线，可适当调高<b style="color:var(--md-on-surface)">目标控温</b>或在「温控策略」微调壳温拟合。</div>
+      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">软限流与协议控制</b>：亮屏限流（<code>LED_ON</code>/<code>COOL_DOWN</code>）、智能慢充（<code>BCC</code>/<code>SLOW_CHG</code>）与低电量 6W 锁流（<code>full_limit</code>）均可一键解除；右上角「协议」下拉可屏蔽不需要的快充协议（需充电头支持目标协议）。</div>
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--md-outline-variant);font-weight:700;color:var(--md-on-surface)">三、不可绕过的安全红线</div>
+      <div style="margin-top:6px">无论选择哪种模式，只要触及<b style="color:var(--md-on-surface)">壳温红线</b>、<b style="color:var(--md-on-surface)">电芯红线</b>、<b style="color:var(--md-on-surface)">主板温控上限</b>、<b style="color:var(--md-on-surface)">高电量退回</b>或原厂硬件规格/恒压上限（<code>min(temp_curr, spec_curr, cur_max)</code> + <code>vbat ≥ 4.32V</code>），模块都会立即交还原厂保护；触顶后需降温达到<b style="color:var(--md-on-surface)">过温恢复回差</b>才重新接管。</div>
     </div>
     <button class="filled" style="width:100%" onclick="closeChgTipModal()">我知道了</button>
+  </div>
+</div>
+
+<!-- 首次打开 WebUI 项目宗旨弹窗 -->
+<div class="md-modal-backdrop" id="welcomeModal" onclick="if(event.target===this)closeWelcomeModal()">
+  <div class="md-modal">
+    <div class="modal-hdr">
+      <div>
+        <div class="modal-title">欢迎使用 MyHorae · 理性控温</div>
+        <div class="modal-sub">精细化自定义温控，拒绝暴力去温控</div>
+      </div>
+    </div>
+    <div style="background:var(--md-surface-container);border-radius:16px;padding:13px 14px;font-size:12.5px;line-height:1.7;color:var(--md-on-surface-variant);margin-bottom:14px;max-height:60vh;overflow-y:auto">
+      传统的<b style="color:var(--md-on-surface)">「暴力去温控 / 删温控 / 强停 Horae」</b>看似直接，但在日常使用中常带来严重副作用：
+      <div style="margin-top:6px">· <b style="color:var(--md-on-surface)">日用功耗爆炸</b>：失去温控分级与壳温反馈后，系统频点调度失衡，轻载发烫、待机掉电明显加快；</div>
+      <div style="margin-top:5px">· <b style="color:var(--md-on-surface)">相机对焦异常</b>：部分机型相机马达与热补偿依赖 Horae 温控数据，暴力干掉容易引发拉风箱、对焦迟缓或模组保护；</div>
+      <div style="margin-top:5px">· <b style="color:var(--md-on-surface)">触控不跟手 / 屏幕异常</b>：刷新率、触控采样与过热保护链路断联，高负载下更容易断触、拖影或突发强降频；</div>
+      <div style="margin-top:5px">· <b style="color:var(--md-on-surface)">充电与电池隐患</b>：无视电芯温度、恒压段与硬件上限，易触发断充保护或加速电池老化。</div>
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--md-outline-variant)">
+        <b style="color:var(--md-primary)">MyHorae 的宗旨不是「彻底去温控」，而是「合理自定义提升阈值」：</b>
+      </div>
+      <div style="margin-top:6px">① 完整保留原厂 Horae 服务、壳温拟合、HAL 紧急关机红线（<code>EMERGENCY</code>/<code>SHUTDOWN</code>）与旁路充电机制；</div>
+      <div style="margin-top:4px">② 按你的手感与场景温和放宽温控档位与快充软限流，让性能释放与快充体验更稳、更久；</div>
+      <div style="margin-top:4px">③ 充电内核调度严守壳温、电芯、主板、高电量与恒压五重硬件底线，触及红线自动交还原厂保护。</div>
+    </div>
+    <button class="filled" style="width:100%" onclick="closeWelcomeModal()">我已了解，进入控制台</button>
   </div>
 </div>
 
