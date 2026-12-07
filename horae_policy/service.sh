@@ -62,24 +62,26 @@ if [ -f "$CUSTOM_HORAE" ]; then
     dumpsys horae config >/dev/null 2>&1
 fi
 
-# 初始化普通充电曲线到持久化目录 /data/adb/horae_policy/curves/（不污染 /data/oplus_lib/）
+# 初始化极速充电曲线到持久化目录 /data/adb/horae_policy/curves/（无极速表机型自动回退普通表）
 CURVE_DIR="/data/adb/horae_policy/curves"
 mkdir -p "$CURVE_DIR" 2>/dev/null
-if [ ! -f "$CURVE_DIR/charging_thermal_config_default.txt" ]; then
+if [ ! -f "$CURVE_DIR/charging_hyper_mode_config.txt" ]; then
     _chg_src=""
-    if [ -f "/odm/firmware/fastchg/charging_thermal_config_default.txt" ]; then
-        _chg_src="/odm/firmware/fastchg/charging_thermal_config_default.txt"
-    else
-        for f in /odm/firmware/fastchg/*/charging_thermal_config_default.txt; do
+    for _cname in charging_hyper_mode_config.txt charging_thermal_config_default.txt; do
+        if [ -f "/odm/firmware/fastchg/$_cname" ]; then
+            _chg_src="/odm/firmware/fastchg/$_cname"
+            break
+        fi
+        for f in /odm/firmware/fastchg/*/"$_cname"; do
             if [ -f "$f" ]; then
                 _chg_src="$f"
-                break
+                break 2
             fi
         done
-    fi
+    done
     if [ -n "$_chg_src" ]; then
-        cp -f "$_chg_src" "$CURVE_DIR/charging_thermal_config_default.txt"
-        chmod 0644 "$CURVE_DIR/charging_thermal_config_default.txt"
+        cp -f "$_chg_src" "$CURVE_DIR/charging_hyper_mode_config.txt"
+        chmod 0644 "$CURVE_DIR/charging_hyper_mode_config.txt"
     fi
 fi
 

@@ -2035,7 +2035,7 @@ const CHG_PROTO_NAMES = {
 
 let chgInited = false;
 let chgPollTimer = null;
-let chgCurrentFile = 'charging_thermal_config_default.txt';
+let chgCurrentFile = 'charging_hyper_mode_config.txt';
 let chgEditorMode = 'visual';
 let chgRawLines = [];
 let chgParsedSections = [];
@@ -3281,7 +3281,7 @@ async function chgReloadSource(mode) {
 }
 
 async function chgLoadFile(name, mode = chgSourceMode) {
-  chgCurrentFile = name || 'charging_thermal_config_default.txt';
+  chgCurrentFile = name || 'charging_hyper_mode_config.txt';
   chgSourceMode = mode === 'factory' ? 'factory' : 'current';
   chgUpdateSourceBtns();
   const isHyper = chgCurrentFile === 'charging_hyper_mode_config.txt';

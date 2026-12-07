@@ -315,9 +315,11 @@ do_backup_global() {
     if [ -f "$OVL" ]; then
         cp -f "$OVL" "$_dir/horae.conf" && _cnt=$((_cnt + 1))
     fi
-    if [ -f "/data/adb/horae_policy/curves/charging_thermal_config_default.txt" ]; then
-        cp -f "/data/adb/horae_policy/curves/charging_thermal_config_default.txt" "$_dir/charging_thermal_config_default.txt" && _cnt=$((_cnt + 1))
-    fi
+    for _cf in charging_hyper_mode_config.txt charging_thermal_config_default.txt; do
+        if [ -f "/data/adb/horae_policy/curves/$_cf" ]; then
+            cp -f "/data/adb/horae_policy/curves/$_cf" "$_dir/$_cf" && _cnt=$((_cnt + 1))
+        fi
+    done
     if [ -f "/data/adb/horae_policy/svooc_tune.conf" ]; then
         cp -f "/data/adb/horae_policy/svooc_tune.conf" "$_dir/svooc_tune.conf" && _cnt=$((_cnt + 1))
     fi
@@ -384,11 +386,13 @@ do_restore_backup() {
         fi
         _chg_restored=0
         mkdir -p /data/adb/horae_policy/curves 2>/dev/null
-        if [ -f "$_b/charging_thermal_config_default.txt" ]; then
-            cp -f "$_b/charging_thermal_config_default.txt" "/data/adb/horae_policy/curves/charging_thermal_config_default.txt" || err "恢复充电曲线失败"
-            chmod 0644 "/data/adb/horae_policy/curves/charging_thermal_config_default.txt"
-            _chg_restored=1
-        fi
+        for _cf in charging_hyper_mode_config.txt charging_thermal_config_default.txt; do
+            if [ -f "$_b/$_cf" ]; then
+                cp -f "$_b/$_cf" "/data/adb/horae_policy/curves/$_cf" || err "恢复 $_cf 失败"
+                chmod 0644 "/data/adb/horae_policy/curves/$_cf"
+                _chg_restored=1
+            fi
+        done
         if [ -f "$_b/svooc_tune.conf" ]; then
             cp -f "$_b/svooc_tune.conf" "/data/adb/horae_policy/svooc_tune.conf" || err "恢复 svooc_tune.conf 失败"
             chmod 0644 "/data/adb/horae_policy/svooc_tune.conf"

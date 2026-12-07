@@ -21,6 +21,9 @@ find_odm_file() {
             return 0
         fi
     done
+    if [ "$1" = "charging_hyper_mode_config.txt" ]; then
+        find_odm_file "charging_thermal_config_default.txt"
+    fi
 }
 
 ensure_copied() {

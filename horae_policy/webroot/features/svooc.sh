@@ -161,12 +161,14 @@ svooc_extract_curve_proto() {
 
 svooc_resolve_curve_file() {
     _cdir="${CUSTOM_DIR:-/data/adb/horae_policy/curves}"
-    if [ -r "$_cdir/charging_thermal_config_default.txt" ]; then
-        printf '%s' "$_cdir/charging_thermal_config_default.txt"
-        return 0
-    fi
+    for _cname in charging_hyper_mode_config.txt charging_thermal_config_default.txt; do
+        if [ -r "$_cdir/$_cname" ]; then
+            printf '%s' "$_cdir/$_cname"
+            return 0
+        fi
+    done
     if command -v find_odm_file >/dev/null 2>&1; then
-        _odm=$(find_odm_file "charging_thermal_config_default.txt")
+        _odm=$(find_odm_file "charging_hyper_mode_config.txt")
         if [ -n "$_odm" ] && [ -r "$_odm" ]; then
             printf '%s' "$_odm"
             return 0
