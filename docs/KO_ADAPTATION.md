@@ -15,11 +15,13 @@
 | **Votable 投票器** | `kprobe` (`vote_kp`) | `vote` | 拦截 `LED_ON_VOTER` / `BCC_VOTER` / `SLOW_CHG_VOTER` / `COOL_DOWN (USER_VOTER)`；在安全范围内拦截 `VOOC_DISABLE` (`WARM_FULL_VOTER` / `SHELL_TEMP_VOTER`) 与 `VOOC_NOT_ALLOW` (`WARM_*_VOTER`) |
 | **壳温 & 热区采样** | `kretprobe` (`shell_krp`, `tz_krp`) | 壳温读取函数 / `thermal_zone_get_temp` | 实时缓存壳温与 AP 主板温，用于状态机与运行时温度交叉校验 |
 
-### 四重硬性安全红线（任意一条触发即退出接管、回退原厂）
-- `max_safe_temp`（拟合壳温上限，默认 `445` = 44.5°C，可调 `350..500`）
-- `batt_max_temp`（真实电芯温度上限，默认 `480` = 48.0°C）
-- `ap_max_temp`（主板 AP 温度上限，默认 `620` = 62.0°C）
-- `stop_soc`（高电量退回阈值，默认 `80`%，带 3% 滞回）
+### 安全保护边界
+- **三重策略退回红线（触发任一条即退出 CGCL / PUC 接管、交回原厂）**：
+  - `max_safe_temp`（拟合壳温上限，默认 `445` = 44.5°C，可调 `350..500`）
+  - `batt_max_temp`（真实电芯温度上限，默认 `480` = 48.0°C）
+  - `stop_soc`（高电量退回阈值，默认 `80`%，带 3% 滞回）
+- **主板温区伪造上限（`ap_max_temp`，默认 `620` = 62.0°C）**：
+  - 作用于 `tz_ret()` 的主板热区（`ap_ntc`）读数放行边界：低于该值且在充电中时上报 `35000`（35°C）；**达到或超过该值时停止本次温区伪造、如实向系统上报真实主板温度**（不直接退出 CGCL/PUC 策略接管）。
 
 ---
 
@@ -38,7 +40,7 @@ CI（`.github/workflows/build.yml`）目前覆盖 **10 套** ARM64 GKI 目标，
 ### 关键构建原理
 1. **KMI 符号 CRC (`vmlinux.symvers`)**：CI 自动从 `ci.android.com` 拉取对应分支最新 `vmlinux.symvers` 放入 `$KOUT/Module.symvers`，确保 `insmod` 时 `module_layout` 与各导出符号 CRC 与官方 GKI 内核匹配。
 2. **OnePlusOSS 断链 Kconfig 清理**：部分厂商开源内核仓库引用了闭源 out-of-tree `Kconfig`，CI 通过 Python 预处理注释缺失的 `source` 行后再执行 `gki_defconfig` + `modules_prepare`。
-3. **跨内核零警告约束**：6.6/6.12 Clang 默认开启严格警告，修改 `svooc_tune.c` 时严禁残留未使用函数（`-Wunused-function`）或恒真/恒假位掩码判断（`-Wtautological-bitwise-compare`）。
+3. **编译警告策略**：C 编译阶段在 6.6/6.12 Clang 下遵循零警告约束（`-Wunused-function` / `-Wtautological-bitwise-compare` 等在 `-Werror` 下直接失败）；`modpost` 阶段因部分 GKI 分支缺少完整 `vmlinux.symvers`，当前显式保留 `KBUILD_MODPOST_WARN=1` 允许未解析符号警告继续打包。
 
 ---
 

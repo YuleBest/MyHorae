@@ -19,7 +19,7 @@
 - **10 套跨内核 GKI 全覆盖**：预编译打包 `5.15`、`6.1`、`6.6`、`6.6-16k`、`6.12`（全部 3 代 Android 16 GKI KMI）× 4K/16K，按 `uname -r` 与页大小自动匹配加载。
 - **精准符号挂钩与安全加固**：优先直连 `cgcl_strategy_get_data` / `puc2_strategy_get_data` + `x1` 双参数门禁与运行时温度交叉校验；使用内核标准 `raw_spinlock_t`（`irqsave`）。
 - **投票器软限流绕过 & 防退快充**：按需绕过亮屏限流（`LED_ON_VOTER`）、智能/夜间慢充（`BCC_VOTER` / `SLOW_CHG_VOTER`），在安全范围内拦截 `VOOC_DISABLE` / `VOOC_NOT_ALLOW` 防止微热掉快充。
-- **四重硬性安全红线**：触及壳温上限（`max_safe_temp`）、电芯上限（`batt_max_temp`）、主板 AP 上限（`ap_max_temp`）或高电量阈值（`stop_soc`）立即退出接管并交回原厂保护；绝不触碰电池截止电压 (`FV_MAX`) 与老化策略。
+- **多重安全保护边界**：触及壳温上限（`max_safe_temp`）、电芯上限（`batt_max_temp`）或高电量阈值（`stop_soc`）立即退出 CGCL/PUC 接管并交回原厂保护；主板 AP 温度达到 `ap_max_temp` 时立即停止主板温区读数放行并如实上报真实温度；绝不触碰电池截止电压 (`FV_MAX`) 与老化策略。
 
 ### 3. 零挂载充电曲线自定义 & 天玑充电温控
 - 通过 `chg_inject`（ptrace + memfd）+ `libchg_hook.so`（GOT Hook）将充电 HAL 读取 `/odm/firmware/fastchg/` 重定向至 `/data/oplus_lib/`，支持极速/普通双表可视化折线拖拽编辑。
@@ -29,7 +29,7 @@
 ### 4. 现代化 WebUI 与安全运维
 - Material Design 3 + 莫奈动态取色 / 液态玻璃质感，支持自定义壁纸与 `/internal/insets.css` 沉浸式状态栏。
 - **一键诊断与排障日志**：在「系统设置 → 终端输出与加密自检」点击「**一键诊断并导出 `.log`**」（或运行 `chg_ctl.sh diag`），自动检测权限、语法、加解密引擎与 `svooc_tune.ko` 实时函数拦截增量，导出单个 `.log` 文件到 `/sdcard/Download/`。
-- **全局备份与安全卸载**：自动保留最近 10 份全局备份；安装时记录 `/data/adb/horae_policy/ownership.list`，卸载时仅清理模块自有文件并还原原厂配置。
+- **全局备份与安全卸载**：自动保留最近 10 份全局备份；安装与启动时通过 `/data/adb/horae_policy/ownership.list` 记录模块新建的充电曲线副本（`charging_*.txt`），卸载或禁用时保护安装前已存在的用户曲线，并清理模块专属运行时覆盖层（`horae.conf`、MTK custom 目录与工作目录）还原原厂配置。
 
 ---
 

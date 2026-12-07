@@ -56,8 +56,8 @@ MyHorae/
    - 必须使用逐行白名单键值与正则校验解析（参考 `webroot/features/svooc.sh` 中的 `load_svooc_conf()`）。
    - CI 静态检查会自动扫描并拒绝 `SVOOC_CONF` 的 `source`/`.` 调用。
 3. **资源所有权与安全卸载**
-   - 安装脚本 `customize.sh` 复制或创建的外部系统/数据文件（如 `/data/oplus_lib/*.txt`）必须登记到 `/data/adb/horae_policy/ownership.list`。
-   - 卸载脚本 `uninstall.sh` **只能删除 `ownership.list` 中记录的自有资源**，不得无条件删除安装前已存在的用户或原厂文件。
+   - `customize.sh` 与 `service.sh` 新建的充电曲线副本（`/data/oplus_lib/charging_*.txt`）必须登记到 `/data/adb/horae_policy/ownership.list`；`uninstall.sh` 与 `service.sh`（禁用/移除分支）**严格按 `ownership.list` 清理 `charging_*.txt`**，保护安装前已存在的用户或原厂曲线文件。
+   - 模块专属运行时覆盖层与工作目录（`/data/oplus_lib/horae.conf`、`/data/vendor/thermal/custom`、`/data/adb/horae_policy`）在卸载/禁用时一并清理以还原原厂状态。
 4. **状态查询性能与有界读取**
    - `chg_ctl.sh status` 等高频轮询路径禁止无界扫描 `dmesg`（必须限定如 `tail -n 300`）或重复重启服务。
    - 只读状态查询与写操作分离，不在状态查询中产生副作用。
@@ -77,12 +77,12 @@ MyHorae/
    - 优先使用精确符号查找（如 `oplus_chg_v2:cgcl_strategy_get_data`、`puc2_strategy_get_data`、`puc_strategy_get_data`）。
    - 启用指令启发式扫描时必须经过严格签名校验（例如 2 参数 `x1` 使用门禁 `uses_x1 == true`），无法确认目标 ABI 时必须 **fail-closed（拒绝注册/退出）**，绝不盲目挂钩。
    - 保留 `strategy_ret_common()` 中的运行时壳温/电池温度交叉校验，防止结构字段偏移错位。
-4. **跨内核矩阵编译零警告**
-   - CI 覆盖 5.15 / 6.1 / 6.6 / 6.12（含 4K 与 16K 页、CFI）内核矩阵，且开启 `-Werror` 类检查：
-     - 禁止遗留未使用的 `static` 函数/变量（`-Wunused-function`）。
-     - 禁止恒真/恒假位运算比较（`-Wtautological-bitwise-compare`）。
+4. **跨内核矩阵编译警告策略**
+   - CI 覆盖 5.15 / 6.1 / 6.6 / 6.12（含 4K 与 16K 页、CFI）内核矩阵：
+     - **C 编译阶段**受 Clang `-Werror` 类检查约束：禁止遗留未使用的 `static` 函数/变量（`-Wunused-function`）、禁止恒真/恒假位运算比较（`-Wtautological-bitwise-compare`）。
+     - **`modpost` 阶段**因部分 GKI 分支缺少完整 `vmlinux.symvers`，`build.yml` 显式保留 `KBUILD_MODPOST_WARN=1`。
 5. **产品策略红线**
-   - `max_safe_temp`、`batt_max_temp`、`stop_soc` 与 `VOOC_DISABLE` / `VOOC_NOT_ALLOW` 拦截策略属于有意功能，重构或性能优化时**不得静默改变安全上限或回退策略**。
+   - `max_safe_temp`、`batt_max_temp`、`stop_soc`（CGCL/PUC 策略退回红线）、`ap_max_temp`（`tz_ret` 主板温区伪造上限）与 `VOOC_DISABLE` / `VOOC_NOT_ALLOW` 拦截策略属于有意功能，重构或性能优化时**不得静默改变安全上限或回退策略**。
 
 ---
 

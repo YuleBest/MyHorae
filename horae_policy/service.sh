@@ -17,13 +17,19 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do
 done
 sleep 3
 
-# 若模块被标记为移除或禁用，立即清理覆盖层还原原厂配置
+# 若模块被标记为移除或禁用，立即清理覆盖层还原原厂配置（charging_*.txt 按 ownership.list 保护原有文件）
+OWN_LIST="/data/adb/horae_policy/ownership.list"
 if [ -f "$MODDIR/remove" ] || [ -f "$MODDIR/disable" ]; then
     chattr -i "$OVL" 2>/dev/null
     chmod 0644 "$OVL" 2>/dev/null
-    rm -f "$OVL" \
-          "$CUSTOM_DIR/charging_thermal_config_default.txt" \
-          "$CUSTOM_DIR/charging_hyper_mode_config.txt" 2>/dev/null
+    rm -f "$OVL" 2>/dev/null
+    if [ -f "$OWN_LIST" ]; then
+        while IFS= read -r _owned || [ -n "$_owned" ]; do
+            case "$_owned" in
+                "$CUSTOM_DIR"/charging_*.txt) rm -f "$_owned" 2>/dev/null ;;
+            esac
+        done < "$OWN_LIST"
+    fi
     rm -rf /data/vendor/thermal/custom 2>/dev/null
     setprop persist.sys.horae.enable 1 2>/dev/null
     stop horae 2>/dev/null
@@ -56,8 +62,9 @@ if [ -f "$CUSTOM_HORAE" ]; then
     dumpsys horae config >/dev/null 2>&1
 fi
 
-# 补齐充电温控表并在后台等待充电 HAL 启动后执行单进程 ptrace 注入
+# 补齐充电温控表（新建时登记 ownership.list）并在后台等待充电 HAL 启动后执行单进程 ptrace 注入
 mkdir -p "$CUSTOM_DIR" 2>/dev/null
+touch "$OWN_LIST" 2>/dev/null
 for _chg_name in charging_thermal_config_default.txt charging_hyper_mode_config.txt; do
     if [ ! -f "$CUSTOM_DIR/$_chg_name" ]; then
         _chg_src=""
@@ -75,6 +82,7 @@ for _chg_name in charging_thermal_config_default.txt charging_hyper_mode_config.
             cp -f "$_chg_src" "$CUSTOM_DIR/$_chg_name"
             chmod 0644 "$CUSTOM_DIR/$_chg_name"
             chcon u:object_r:oplus_lib_file:s0 "$CUSTOM_DIR/$_chg_name" 2>/dev/null
+            grep -qxF "$CUSTOM_DIR/$_chg_name" "$OWN_LIST" 2>/dev/null || echo "$CUSTOM_DIR/$_chg_name" >> "$OWN_LIST"
         fi
     fi
 done

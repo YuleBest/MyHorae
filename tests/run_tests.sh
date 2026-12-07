@@ -98,17 +98,21 @@ else
 fi
 
 # ------------------------------------------------------------
-# T4: 资源所有权 (ownership.list) 模拟测试（保护已有文件 + 清理自有文件 + 重复安装去重）
+# T4: 真实 uninstall.sh 资源所有权卸载测试（保护已有文件 + 清理自有文件与模块覆盖层）
 # ------------------------------------------------------------
 SIM_OPLUS="$TMP_DIR/oplus_lib"
+SIM_WORK="$TMP_DIR/work"
+SIM_MTK="$TMP_DIR/mtk_custom"
 SIM_ODM="$TMP_DIR/odm_fastchg"
-SIM_OWN="$TMP_DIR/ownership.list"
-mkdir -p "$SIM_OPLUS" "$SIM_ODM"
+SIM_OWN="$SIM_WORK/ownership.list"
+mkdir -p "$SIM_OPLUS" "$SIM_WORK" "$SIM_MTK" "$SIM_ODM"
 echo "preexisting_user_curve" > "$SIM_OPLUS/charging_thermal_config_default.txt"
+echo "module_horae_overlay" > "$SIM_OPLUS/horae.conf"
+echo "mtk_conf" > "$SIM_MTK/thermal.conf"
 echo "odm_default" > "$SIM_ODM/charging_thermal_config_default.txt"
 echo "odm_hyper" > "$SIM_ODM/charging_hyper_mode_config.txt"
 
-# 模拟两次安装（含升级/重复安装）
+# 模拟两次安装（含重复安装去重），只登记模块新建的 charging_*.txt
 for _run in 1 2; do
     touch "$SIM_OWN"
     for _n in charging_thermal_config_default.txt charging_hyper_mode_config.txt; do
@@ -120,20 +124,20 @@ for _run in 1 2; do
 done
 
 OWN_LINES=$(wc -l < "$SIM_OWN" | tr -d ' ')
-# 模拟卸载（仅删 ownership.list 中的文件）
-while IFS= read -r _p || [ -n "$_p" ]; do
-    case "$_p" in
-        "$SIM_OPLUS"/*) rm -f "$_p" ;;
-    esac
-done < "$SIM_OWN"
+# 执行真实的 horae_policy/uninstall.sh（DRY_SKIP_SYS=1 跳过真机系统服务）
+OPLUS_LIB_DIR="$SIM_OPLUS" WORK="$SIM_WORK" MTK_CUSTOM_DIR="$SIM_MTK" DRY_SKIP_SYS=1 \
+    sh "$MOD_DIR/uninstall.sh"
 
 if [ "$OWN_LINES" = "1" ] && \
    [ -f "$SIM_OPLUS/charging_thermal_config_default.txt" ] && \
    [ "$(cat "$SIM_OPLUS/charging_thermal_config_default.txt")" = "preexisting_user_curve" ] && \
-   [ ! -f "$SIM_OPLUS/charging_hyper_mode_config.txt" ]; then
-    pass "T4 ownership.list preserves pre-existing files, deduplicates reinstall, cleans owned files"
+   [ ! -f "$SIM_OPLUS/charging_hyper_mode_config.txt" ] && \
+   [ ! -f "$SIM_OPLUS/horae.conf" ] && \
+   [ ! -d "$SIM_MTK" ] && \
+   [ ! -d "$SIM_WORK" ]; then
+    pass "T4 real uninstall.sh preserves pre-existing curve, deduplicates reinstall, cleans owned/overlay files"
 else
-    fail "T4 ownership.list simulation failed (lines=$OWN_LINES)"
+    fail "T4 real uninstall.sh ownership test failed (lines=$OWN_LINES)"
 fi
 
 # ------------------------------------------------------------

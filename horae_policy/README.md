@@ -22,7 +22,7 @@
 4. **SVOOC 内核探进提速（`svooc_tune.ko`，兼顾 PPS / UFCS，10 套跨内核通用）**
    - **精确符号直连 + 严格门禁**：优先精确挂钩 `cgcl_strategy_get_data` / `puc2_strategy_get_data`，兜底扫描强制校验 `x1` 双参数签名与运行时温度交叉校验，内核锁采用标准 `raw_spinlock_t`（`irqsave`）。
    - **10 套跨内核 4K / 16K 全覆盖**：内置 `5.15`、`6.1`、`6.6`、`6.6-16k`、`6.12`（全部 3 代 Android 16 GKI KMI）× 4K/16K，按 `uname -r` 与 `getconf PAGESIZE` 自动匹配加载。
-   - **可控探进与四重兜底**：按拟合壳温阶梯、升档稳态等待、降温滞回与温升斜率动态试探升档；触发高电量退回（`stop_soc`）、壳温红线（`max_safe_temp`）、电芯红线（`batt_max_temp`）或主板红线（`ap_max_temp`）时自动退回原厂；绝不触碰 `FV_MAX` 截止电压与老化策略。
+   - **可控探进与安全保护边界**：按拟合壳温阶梯、升档稳态等待、降温滞回与温升斜率动态试探升档；触发高电量退回（`stop_soc`）、壳温红线（`max_safe_temp`）或电芯红线（`batt_max_temp`）时自动退出 CGCL/PUC 接管并交回原厂；主板温度达到 `ap_max_temp` 时停止温区读数放行并如实上报真实主板温度；绝不触碰 `FV_MAX` 截止电压与老化策略。
    - **独立投票器开关与防退快充**：支持绕过亮屏限流（`LED_ON_VOTER`）、智能/夜间慢充（`BCC_VOTER` / `SLOW_CHG_VOTER`），并在安全范围内拦截 `VOOC_DISABLE` / `VOOC_NOT_ALLOW` 防止微热退快充。
 5. **零挂载充电曲线自定义 & MTK 充电温控劫持**
    - 通过 `tools/chg_inject`（ptrace + memfd）将 `tools/libchg_hook.so`（GOT Hook）注入 `vendor.oplus.hardware.charger-*-service`，重定向 `/odm/firmware/fastchg/` 至 `/data/oplus_lib/`，支持可视化曲线编辑与自定义/原厂切换。
@@ -31,7 +31,7 @@
 6. **模块化安全架构、一键诊断与资源所有权卸载**
    - WebUI 三层分离（`index.html` + `assets/styles.css` + `assets/app.js`），支持 `/internal/insets.css` 沉浸式状态栏与后台任务不中断部署。
    - 内置「**一键诊断并导出 `.log`**」（`webroot/diag_collect.sh`），自动校验权限、语法、加解密引擎与 `svooc_tune.ko` 实时函数拦截增量，并导出单文件排障日志。
-   - 安装时记录 `/data/adb/horae_policy/ownership.list`，卸载时仅清理模块自有文件，绝不误删用户原有配置。
+   - 安装与启动时记录 `/data/adb/horae_policy/ownership.list` 保护已存在的 `charging_*.txt` 曲线文件，卸载或禁用时按所有权清理曲线副本并移除模块专属运行时覆盖层（`horae.conf`、MTK custom 目录与工作目录）。
 
 ### 控制脚本
 

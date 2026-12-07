@@ -5,28 +5,36 @@
 # 作用: 卸载模块时删除 /data/oplus_lib/horae.conf 覆盖层并还原至原厂温控状态
 # ============================================================
 
-OVL="/data/oplus_lib/horae.conf"
-WORK="/data/adb/horae_policy"
+OPLUS_LIB_DIR="${OPLUS_LIB_DIR:-/data/oplus_lib}"
+OVL="$OPLUS_LIB_DIR/horae.conf"
+WORK="${WORK:-/data/adb/horae_policy}"
+MTK_CUSTOM_DIR="${MTK_CUSTOM_DIR:-/data/vendor/thermal/custom}"
 
-# 1. 移除本模块创建的覆盖层（按 ownership.list 保护安装前已存在的用户文件）
+# 1. 移除本模块专属运行时覆盖层；charging_*.txt 严格按 ownership.list 清理，保护安装前已存在的用户文件
 chattr -i "$OVL" 2>/dev/null
 chmod 0644 "$OVL" 2>/dev/null
 rm -f "$OVL" \
-      /data/oplus_lib/chg_inject \
-      /data/oplus_lib/libchg_hook.so 2>/dev/null
+      "$OPLUS_LIB_DIR/chg_inject" \
+      "$OPLUS_LIB_DIR/libchg_hook.so" 2>/dev/null
 if [ -f "$WORK/ownership.list" ]; then
     while IFS= read -r _owned || [ -n "$_owned" ]; do
         case "$_owned" in
-            /data/oplus_lib/charging_*.txt) rm -f "$_owned" 2>/dev/null ;;
+            "$OPLUS_LIB_DIR"/charging_*.txt) rm -f "$_owned" 2>/dev/null ;;
         esac
     done < "$WORK/ownership.list"
 else
-    rm -f /data/oplus_lib/charging_thermal_config_default.txt \
-          /data/oplus_lib/charging_hyper_mode_config.txt 2>/dev/null
+    rm -f "$OPLUS_LIB_DIR/charging_thermal_config_default.txt" \
+          "$OPLUS_LIB_DIR/charging_hyper_mode_config.txt" 2>/dev/null
 fi
-rm -rf /data/vendor/thermal/custom 2>/dev/null
+rm -rf "$MTK_CUSTOM_DIR" 2>/dev/null
 
-# 2. 清理模块工作目录与备份文件
+# 离线单元测试模式：仅验证文件清理与所有权逻辑，跳过真机系统服务调用
+if [ "${DRY_SKIP_SYS:-0}" = "1" ]; then
+    rm -rf "$WORK" 2>/dev/null
+    exit 0
+fi
+
+# 2. 清理模块工作目录与运行时节点状态
 for vn in COOL_DOWN VOOC_CURR PPS_CURR UFCS_CURR WIRED_FCC FCC; do
     if [ -e "/proc/oplus-votable/$vn/force_active" ]; then
         chmod 0644 "/proc/oplus-votable/$vn/force_active" 2>/dev/null
