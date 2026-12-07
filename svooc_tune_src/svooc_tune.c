@@ -980,7 +980,7 @@ static int fas_ring_head;
 static int fas_ring_cnt;
 static u64 fas_last_ts_ns;
 static int fas_out_ma;     /* 高精度内部输出 (mA, 800..12000) */
-static int fas_err_int;    /* 抗饱和积分项 (0.1C * 步数, clamp [-600, 600]) */
+static int fas_ieq_ma;     /* 在线辨识的零斜率热平衡电流 I_eq (mA) */
 static int fas_slope;      /* 当前 12s 滑窗主导温升斜率 (0.1C/min) */
 static bool fas_ext_heat;  /* 外部热扰动标志（如边玩大型游戏边充） */
 static int g_unplug_ticks; /* 连续非充电计数（防 SVOOC 握手切换 1 拍抖动误清状态） */
@@ -991,7 +991,7 @@ static void fas_reset_locked(void)
 	fas_ring_cnt = 0;
 	fas_last_ts_ns = 0;
 	fas_out_ma = 0;
-	fas_err_int = 0;
+	fas_ieq_ma = 0;
 	fas_slope = 0;
 	fas_ext_heat = false;
 }
@@ -1025,7 +1025,7 @@ static void fas_push_sample_locked(u64 now_ns, int raw_stemp, int btemp)
 		return;
 	dt_ns = now_ns - oldest->ts_ns;
 	dt_s = (int)(dt_ns / 1000000000ULL);
-	/* 至少累计 8 秒窗口再计算斜率，避免刚插电 2s 内 0.1°C 量化步进放大成虚假 +4~6°C/分尖峰 */
+	/* 至少累计 8 秒窗口再计算斜率，避免刚插电 2s 内 0.1°C 量化步进放大成虚假尖峰 */
 	if (dt_s < 8) {
 		fas_slope = 0;
 		return;
@@ -1042,8 +1042,9 @@ static void fas_push_sample_locked(u64 now_ns, int raw_stemp, int btemp)
 }
 
 /*
- * IPA/FAS 非对称 PID 闭环单步计算（调用方已持有 tune_lock）
- * 返回值: 目标电流（100mA 档位，已按 hw_cap_100 限幅）
+ * 在线热平衡辨识 + 跳动惩罚滚动时域 MPC（调用方已持有 tune_lock，纯整数闭式解）
+ * 目标函数: min_I  w_T * (I - I_mpc)^2 + lambda_jitter * (I - I_prev)^2
+ * 物理含义: 低温段吃满热容，中温段按热惯性软着陆至辨识平衡点 I_eq，稳态段死区锁流最小化 I^2R 损耗
  */
 static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 			   int cur_max_100, int hw_cap_100)
@@ -1051,10 +1052,10 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	bool has_shell = (raw_stemp > 0 && raw_stemp <= 750);
 	int tgt_main, tgt_batt, tgt_ap, e, e_batt, e_ap;
 	int ap_t, ap_ceil, pwr_mw, pwr_w, ibat_ma;
-	u64 ap_ts;
-	int k_pu, k_po, k_i, k_d, slew_up, slew_dn;
-	int p_term, d_term, i_term, delta_ma, hw_cap_ma;
-	int prof;
+	u64 ap_ts, min_dt_ns;
+	int hw_cap_ma, ieq_obs, i_mpc, i_star, delta_ma;
+	int w_t, lam, slew_up, slew_dn, prof;
+	bool slope_valid;
 
 	hw_cap_ma = clamp(hw_cap_100, 8, 120) * 100;
 	fas_push_sample_locked(now_ns, raw_stemp, btemp);
@@ -1063,20 +1064,12 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		int init_100 = (cur_max_100 >= 25 && cur_max_100 <= hw_cap_100) ?
 			       cur_max_100 : hw_cap_100;
 		fas_out_ma = init_100 * 100;
+		fas_ieq_ma = clamp((hw_cap_ma * 65) / 100, 2200, hw_cap_ma);
 		fas_last_ts_ns = now_ns;
 		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
 	}
 
-	/* 最小控制周期 2s，避免高频 voocphy 回调导致过度积分与抖动 */
-	if (fas_last_ts_ns != 0 && now_ns >= fas_last_ts_ns &&
-	    (now_ns - fas_last_ts_ns) < 2000000000ULL) {
-		if (fas_out_ma > hw_cap_ma)
-			fas_out_ma = hw_cap_ma;
-		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
-	}
-	fas_last_ts_ns = now_ns;
-
-	/* 1. 多通道最小热裕量融合（有拟合壳温用三通道，无拟合壳温自动退化为电芯+主板双通道） */
+	/* 1. 多通道最小热裕量融合（有拟合壳温三通道，无拟合壳温自动退化为电芯+主板双通道） */
 	tgt_main = clamp(g_active_cfg.target_temp, 350, 470);
 	if (tgt_main > g_active_cfg.max_safe_temp - 5)
 		tgt_main = g_active_cfg.max_safe_temp - 5;
@@ -1107,64 +1100,92 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 			e = e_ap;
 	}
 
-	/* 2. 表观发热/功率比 k_obs 检测外部热扰动（仅在距离目标 <=1.5°C 且斜率显著陡峭时触发，避免低温段误锁） */
+	/* 决策周期：稳态/过渡段 5s 滤除高频微噪；低温冲刺或超温/外热时 2s 快速响应 */
+	min_dt_ns = (e >= 25 || e < -10 || fas_ext_heat) ? 2000000000ULL : 5000000000ULL;
+	if (fas_last_ts_ns != 0 && now_ns >= fas_last_ts_ns &&
+	    (now_ns - fas_last_ts_ns) < min_dt_ns) {
+		if (fas_out_ma > hw_cap_ma)
+			fas_out_ma = hw_cap_ma;
+		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
+	}
+	fas_last_ts_ns = now_ns;
+
+	/* 2. 表观发热/功率比 k_obs 检测外部热扰动（边玩大型游戏等 SoC 额外放热） */
 	pwr_mw = atomic_read(&g_cached_pwr_mw);
 	pwr_w = pwr_mw / 1000;
 	if (pwr_w < 10)
 		pwr_w = 10;
-	if (e <= 15 && fas_slope >= 18 && ((fas_slope * 100) / pwr_w) >= 90) {
+	slope_valid = (fas_ring_cnt >= 4);
+	if (slope_valid && e <= 15 && fas_slope >= 18 && ((fas_slope * 100) / pwr_w) >= 90) {
 		fas_ext_heat = true;
 	} else if (fas_ext_heat && (e >= 15 || fas_slope <= 10)) {
 		fas_ext_heat = false;
-		if (fas_err_int < 0)
-			fas_err_int /= 2;
 	}
 
-	/* 3. 按预设档位选择非对称 PID 增益 (Eco / Balanced / Turbo) */
-	prof = clamp(g_active_cfg.pid_profile, 0, 2);
-	if (prof == 0) {
-		k_pu = 12; k_po = 28; k_i = 2; k_d = 18;
-		slew_up = 150; slew_dn = 300;
-	} else if (prof == 2) {
-		k_pu = 28; k_po = 42; k_i = 4; k_d = 10;
-		slew_up = 350; slew_dn = 300;
-	} else {
-		k_pu = 18; k_po = 36; k_i = 3; k_d = 14;
-		slew_up = 250; slew_dn = 300;
-	}
-	/* 低温冷启动段（距目标 >= 2.0°C）：放宽爬坡步幅快速拉满，接近目标再切精细平滑 */
-	if (e >= 20 && slew_up < 500)
-		slew_up = 500;
-
-	p_term = (e >= 0) ? (k_pu * e) : (k_po * e);
-	d_term = -k_d * fas_slope;
-
-	/* 4. 抗饱和条件积分（integral_cutoff = ±2.5C + 执行器饱和检测 Anti-Windup） */
+	/* 3. 在线辨识当前环境+负载下的真实零斜率热平衡电流 I_eq（仅在执行器未饱和且斜率有效时更新） */
 	ibat_ma = atomic_read(&g_cached_ibat_ma);
-	if (e >= -25 && e <= 25) {
-		bool sat_up = (e > 0) &&
-			      (fas_out_ma >= hw_cap_ma ||
-			       (ibat_ma > 500 && ibat_ma + 1500 < fas_out_ma));
-		bool sat_dn = (e < 0) && (fas_out_ma <= 800);
+	if (slope_valid) {
+		bool actuator_sat = (ibat_ma > 500 && ibat_ma + 1800 < fas_out_ma);
 
-		if (!sat_up && !sat_dn)
-			fas_err_int = clamp(fas_err_int + e, -600, 600);
-	} else if (e < -25 && fas_err_int > 0) {
-		fas_err_int = 0;
+		if (!actuator_sat || fas_slope > 0) {
+			/* 灵敏度模型: 每 1000mA 约对应 1.0°C/min 斜率变化 -> I_eq_obs = I_now - slope * 100 */
+			ieq_obs = clamp(fas_out_ma - fas_slope * 100, 800, hw_cap_ma);
+			if (fas_ext_heat)
+				fas_ieq_ma = (fas_ieq_ma + ieq_obs) / 2;
+			else
+				fas_ieq_ma = (fas_ieq_ma * 3 + ieq_obs) / 4;
+		}
 	}
-	i_term = (k_i * fas_err_int) / 4;
 
-	delta_ma = (p_term + d_term + i_term) / 2;
+	/* 4. 稳态锁流死区（±0.3°C 且斜率平稳且无外热扰动）：指令电流纹丝不动，将跳动 I^2R 损耗压至 <0.5% */
+	if (!fas_ext_heat && e >= -2 && e <= 3 && fas_slope >= -4 && fas_slope <= 4) {
+		if (fas_out_ma > hw_cap_ma)
+			fas_out_ma = hw_cap_ma;
+		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
+	}
 
-	/* 5. 外部热扰动与超温保护下的非对称步进限幅 */
+	/* 5. 三段温区增益调度计算 MPC 目标电流 I_mpc（含升降温非对称前瞻阻尼） */
+	prof = clamp(g_active_cfg.pid_profile, 0, 2);
+	if (e >= 25) {
+		/* 低温热容区（距目标 >= 2.5°C）：轻阻尼吃满机身热容 */
+		int d_cold = (fas_slope > 0) ? (fas_slope * 25) : 0;
+
+		i_mpc = clamp(hw_cap_ma - d_cold, fas_ieq_ma, hw_cap_ma);
+	} else if (e > 0) {
+		/* 中温软着陆过渡区（0 < e < 2.5°C）：按热惯性平滑贴近 I_eq，负斜率阻尼减半防二次过冲 */
+		int k_land = (prof == 0) ? 75 : (prof == 2 ? 120 : 95);
+		int d_pen = (fas_slope > 0) ? (fas_slope * 70) : (fas_slope * 25);
+
+		i_mpc = clamp(fas_ieq_ma + e * k_land - d_pen, 800, hw_cap_ma);
+	} else {
+		/* 超温敏感区（e <= 0）：重比例 + 重正斜率刹车，快速收敛回目标温 */
+		int k_over = (prof == 0) ? 160 : (prof == 2 ? 130 : 145);
+		int d_pen = (fas_slope > 0) ? (fas_slope * 110) : (fas_slope * 30);
+
+		i_mpc = clamp(fas_ieq_ma + e * k_over - d_pen, 800, hw_cap_ma);
+	}
+
+	/* 6. 显式跳动惩罚二次最优闭式解: I* = (w_T * I_mpc + lam * I_prev) / (w_T + lam) */
+	if (prof == 0) {
+		w_t = 2; lam = 5; slew_up = 200; slew_dn = 300;
+	} else if (prof == 2) {
+		w_t = 5; lam = 3; slew_up = 400; slew_dn = 350;
+	} else {
+		w_t = 3; lam = 4; slew_up = 300; slew_dn = 300;
+	}
+	if (e >= 25 && slew_up < 600)
+		slew_up = 600;
 	if (fas_ext_heat) {
+		w_t = 6; lam = 2;
 		slew_up = 0;
-		slew_dn *= 2;
-	}
-	if (e < -15 && slew_dn < 500)
+		slew_dn = 600;
+	} else if (e < -15) {
+		w_t = 6; lam = 2;
 		slew_dn = 500;
+	}
 
-	delta_ma = clamp(delta_ma, -slew_dn, slew_up);
+	i_star = (w_t * i_mpc + lam * fas_out_ma) / (w_t + lam);
+	delta_ma = clamp(i_star - fas_out_ma, -slew_dn, slew_up);
 	fas_out_ma = clamp(fas_out_ma + delta_ma, 800, hw_cap_ma);
 	return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
 }
