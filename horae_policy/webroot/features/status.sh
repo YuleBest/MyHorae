@@ -175,6 +175,7 @@ EOF
     SV_MODE="1"
     SV_TARGET="425"
     SV_PROF="1"
+    SV_PROTO="0"
     SV_SLOPE_NOW="0"
     SV_PWR_MW="0"
     SV_EXT_HEAT="0"
@@ -210,6 +211,7 @@ EOF
         SV_MODE="${CTRL_MODE:-$SV_MODE}"
         SV_TARGET="${TARGET_TEMP:-$SV_TARGET}"
         SV_PROF="${PID_PROFILE:-$SV_PROF}"
+        SV_PROTO="${PROTO_MODE:-$SV_PROTO}"
     fi
     if [ -d "$SVOOC_PARAM" ]; then
         SV_LOADED="true"
@@ -244,6 +246,9 @@ EOF
         fi
         if [ -r "$SVOOC_PARAM/pid_profile" ]; then
             SV_PROF=$(cat "$SVOOC_PARAM/pid_profile" 2>/dev/null | tr -d '\r\n ')
+        fi
+        if [ -r "$SVOOC_PARAM/proto_mode" ]; then
+            SV_PROTO=$(cat "$SVOOC_PARAM/proto_mode" 2>/dev/null | tr -d '\r\n ')
         fi
         if [ -r "$SVOOC_PARAM/status" ]; then
             read -r _kp SV_READY SV_MIN SV_MAX SV_SMAX SV_IDX SV_TEMP SV_OUT _c _o _cm _tt _pp SV_SLOPE_NOW SV_PWR_MW SV_EXT_HEAT SV_LIMIT_RSN SV_IEQ_MA < "$SVOOC_PARAM/status" 2>/dev/null
@@ -289,6 +294,7 @@ EOF
     SV_MODE=$(num_or "$SV_MODE" 1)
     SV_TARGET=$(num_or "$SV_TARGET" 425)
     SV_PROF=$(num_or "$SV_PROF" 1)
+    SV_PROTO=$(num_or "$SV_PROTO" 0)
     SV_SLOPE_NOW=$(num_or "$SV_SLOPE_NOW" 0)
     SV_PWR_MW=$(num_or "$SV_PWR_MW" 0)
     SV_EXT_HEAT=$(num_or "$SV_EXT_HEAT" 0)
@@ -321,11 +327,11 @@ EOF
     fi
     NEGO_PWR=$(num_or "$NEGO_PWR" 0)
 
-    printf '{"pid":"%s","injected":%s,"temp":%s,"shell_temp":%s,"vbat":%s,"soc":%s,"curr":%s,"vbus":%s,"ibus":%s,"nego_pwr":%s,"cool_down":%s,"fast_type":%s,"usb_online":%s,"usb_type":"%s","usb_sub":"%s","vooc_eff":"%s","wired_eff":"%s","has_default":%s,"has_hyper":%s,"mtk_supported":%s,"mtk_pid":"%s","mtk_injected":%s,"mtk_chg_disabled":%s,"ap_ntc":%s,"mtk_cooler_state":%s,"votable_supported":%s,"votable_writable":%s,"cd_force_active":%s,"cd_force_val":%s,"cd_eff":"%s","chg_vname":"%s","chg_force_active":%s,"chg_force_val":%s,"chg_eff":"%s","vooc_ing":%s,"pps_ing":%s,"vp_votes":"%s","vot_src":"%s","vot_items":"%s","sv_ko":%s,"sv_loaded":%s,"sv_en":%s,"sv_ready":%s,"sv_min":%s,"sv_max":%s,"sv_smax":%s,"sv_idx":%s,"sv_temp":%s,"sv_out":%s,"sv_steps":"%s","sv_hold":%s,"sv_hyst":%s,"sv_slope":%s,"sv_safe":%s,"sv_btemp":%s,"sv_cool":%s,"sv_soc":%s,"sv_ap":%s,"sv_led":%s,"sv_smart":%s,"sv_full":%s,"sv_mode":%s,"sv_target_t":%s,"sv_pid_prof":%s,"sv_slope_now":%s,"sv_pwr_mw":%s,"sv_ext_heat":%s,"sv_limit_reason":%s,"sv_ieq_ma":%s,"sv_vp_ok":%s,"sv_ko_tag":"%s"}\n' \
+    printf '{"pid":"%s","injected":%s,"temp":%s,"shell_temp":%s,"vbat":%s,"soc":%s,"curr":%s,"vbus":%s,"ibus":%s,"nego_pwr":%s,"cool_down":%s,"fast_type":%s,"usb_online":%s,"usb_type":"%s","usb_sub":"%s","vooc_eff":"%s","wired_eff":"%s","has_default":%s,"has_hyper":%s,"mtk_supported":%s,"mtk_pid":"%s","mtk_injected":%s,"mtk_chg_disabled":%s,"ap_ntc":%s,"mtk_cooler_state":%s,"votable_supported":%s,"votable_writable":%s,"cd_force_active":%s,"cd_force_val":%s,"cd_eff":"%s","chg_vname":"%s","chg_force_active":%s,"chg_force_val":%s,"chg_eff":"%s","vooc_ing":%s,"pps_ing":%s,"vp_votes":"%s","vot_src":"%s","vot_items":"%s","sv_ko":%s,"sv_loaded":%s,"sv_en":%s,"sv_ready":%s,"sv_min":%s,"sv_max":%s,"sv_smax":%s,"sv_idx":%s,"sv_temp":%s,"sv_out":%s,"sv_steps":"%s","sv_hold":%s,"sv_hyst":%s,"sv_slope":%s,"sv_safe":%s,"sv_btemp":%s,"sv_cool":%s,"sv_soc":%s,"sv_ap":%s,"sv_led":%s,"sv_smart":%s,"sv_full":%s,"sv_mode":%s,"sv_target_t":%s,"sv_pid_prof":%s,"sv_proto":%s,"sv_slope_now":%s,"sv_pwr_mw":%s,"sv_ext_heat":%s,"sv_limit_reason":%s,"sv_ieq_ma":%s,"sv_vp_ok":%s,"sv_ko_tag":"%s"}\n' \
         "$PID" "$INJECTED" "$TEMP" "$SHELL_TEMP" "$VBAT" "$SOC" "$CURR" "$USB_VBUS" "$IBUS" "$NEGO_PWR" "$COOL" "$FAST" "$USB_ONLINE" "$USB_TYPE" "$USB_SUB" "${VOOC_EFF:-0}" "${WIRED_EFF:-0}" "$HAS_DEFAULT" "$HAS_HYPER" \
         "$MTK_SUP" "$MTK_PID" "$MTK_INJ" "$MTK_DIS" "$AP_NTC" "$MTK_COOL_STATE" \
         "$VOT_SUP" "$VOT_WR" "$CD_ACT" "$CD_VAL" "$CD_EFF" "$CHG_VNAME" "$CHG_VACT" "$CHG_VVAL" "$CHG_VEFF" \
         "$VOOC_ING" "$PPS_ING" "$VP_VOTES" "$VOT_ACTIVE_SRC" "$VOT_ITEMS" \
         "$SV_KO" "$SV_LOADED" "$SV_EN" "$SV_READY" "$SV_MIN" "$SV_MAX" "$SV_SMAX" "$SV_IDX" "$SV_TEMP" "$SV_OUT" \
-        "$SV_STEPS" "$SV_HOLD" "$SV_HYST" "$SV_SLOPE" "$SV_SAFE" "$SV_BTEMP" "$SV_COOL" "$SV_SOC" "$SV_AP" "$SV_LED" "$SV_SMART" "$SV_FULL" "$SV_MODE" "$SV_TARGET" "$SV_PROF" "$SV_SLOPE_NOW" "$SV_PWR_MW" "$SV_EXT_HEAT" "$SV_LIMIT_RSN" "$SV_IEQ_MA" "$SV_VP_OK" "$SV_KO_TAG"
+        "$SV_STEPS" "$SV_HOLD" "$SV_HYST" "$SV_SLOPE" "$SV_SAFE" "$SV_BTEMP" "$SV_COOL" "$SV_SOC" "$SV_AP" "$SV_LED" "$SV_SMART" "$SV_FULL" "$SV_MODE" "$SV_TARGET" "$SV_PROF" "$SV_PROTO" "$SV_SLOPE_NOW" "$SV_PWR_MW" "$SV_EXT_HEAT" "$SV_LIMIT_RSN" "$SV_IEQ_MA" "$SV_VP_OK" "$SV_KO_TAG"
 }

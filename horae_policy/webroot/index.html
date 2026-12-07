@@ -677,6 +677,16 @@
         <input type="hidden" id="svHystInput" value="0.4">
         <input type="hidden" id="svSlopeInput" value="1.5">
         <div style="display:flex;flex-direction:column;gap:6px;padding:6px 8px;border-radius:10px;background:var(--md-surface-container-low)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:4px;border-bottom:1px solid var(--md-outline-variant)">
+            <span style="font-size:12px" title="通过内核 CPA / Votable 屏蔽不想要的快充协议；需充电头自身支持目标协议，切换后如未立即重握可重插一次线材">有线快充协议控制 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(需充头支持目标协议)</span></span>
+            <select id="svProtoModeSelect" class="num-input" style="width:auto;min-width:155px;padding:3px 8px;font-size:12px" onchange="chgMarkPending()">
+              <option value="0" selected>原厂默认 (不干预)</option>
+              <option value="1">禁用 UFCS (优先 SVOOC / PPS)</option>
+              <option value="2">仅限 SVOOC / VOOC</option>
+              <option value="3">仅限 PPS / PD</option>
+              <option value="4">仅限 UFCS</option>
+            </select>
+          </div>
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">
             <span style="font-size:12px">条件放宽满电限流 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(低中压 &lt; 4.32V 恒流段解除 full_limit 6W 锁死，高压 CV 段 100% 交还原厂)</span></span>
             <input type="checkbox" id="svBypassFullSwitch" checked onchange="chgMarkPending()" style="accent-color:var(--md-primary);width:16px;height:16px">
