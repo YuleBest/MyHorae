@@ -3,8 +3,22 @@ name: Build SVOOC Tune & Pack Module
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: '执行模式：build_only(纯编译) / build_and_release(编译并发布) / release_only(不编译只发布，复用已有.ko)'
+        required: true
+        type: choice
+        default: 'build_only'
+        options:
+          - build_only
+          - build_and_release
+          - release_only
+      ko_source_tag:
+        description: '仅 release_only 有效：从指定 Release 标签复用 .ko（留空默认取最新 Release）'
+        required: false
+        type: string
+        default: ''
       version:
-        description: '指定模块版本号（如 v3.1，留空沿用 module.prop）'
+        description: '指定模块版本号（如 v3.2，留空沿用 module.prop）'
         required: false
         type: string
         default: ''
@@ -13,13 +27,8 @@ on:
         required: false
         type: string
         default: ''
-      publish_release:
-        description: '发布 GitHub Release 并同步更新 update.json（供模块在线更新）'
-        required: false
-        type: boolean
-        default: false
       changelog:
-        description: '本次更新日志（留空则自动汇总最近提交）'
+        description: '本次更新日志（留空则沿用 changelog.md 或自动汇总最近提交）'
         required: false
         type: string
         default: ''
@@ -32,6 +41,7 @@ permissions:
 
 jobs:
   build-ko:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mode != 'release_only' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -208,6 +218,7 @@ jobs:
 
   pack-module:
     needs: build-ko
+    if: ${{ always() && (needs.build-ko.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'release_only' && needs.build-ko.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -216,10 +227,50 @@ jobs:
           fetch-depth: 0
 
       - name: Download compiled .ko artifacts
+        if: ${{ needs.build-ko.result == 'success' }}
         uses: actions/download-artifact@v4
         with:
           pattern: svooc_tune-*
           path: collected_ko
+
+      - name: Reuse prebuilt .ko from existing Release (release_only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'release_only' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SRC_TAG: ${{ inputs.ko_source_tag }}
+        run: |
+          set -euo pipefail
+          rm -rf prev_rel collected_ko
+          mkdir -p prev_rel collected_ko
+          if [ -n "$SRC_TAG" ]; then
+            TAG="$SRC_TAG"
+          else
+            TAG=$(gh release list --limit 1 --json tagName -q '.[0].tagName')
+          fi
+          [ -n "$TAG" ] || { echo "ERROR: no existing GitHub Release found to reuse .ko from" >&2; exit 1; }
+          echo "Reusing prebuilt .ko modules from Release: $TAG"
+          gh release download "$TAG" --pattern '*.zip' --dir prev_rel
+          ZIP_FILE=$(ls -1 prev_rel/*.zip | head -n 1)
+          [ -f "$ZIP_FILE" ] || { echo "ERROR: no .zip asset in release $TAG" >&2; exit 1; }
+          python3 - "$ZIP_FILE" <<'PYEOF'
+          import os, sys, zipfile
+          zpath = sys.argv[1]
+          copied = 0
+          with zipfile.ZipFile(zpath, 'r') as z:
+              for name in z.namelist():
+                  if name.startswith('tools/ko/') and name.endswith('/svooc_tune.ko'):
+                      parts = name.split('/')
+                      if len(parts) == 4:
+                          ver = parts[2]
+                          dst_dir = os.path.join('collected_ko', f'svooc_tune-{ver}')
+                          os.makedirs(dst_dir, exist_ok=True)
+                          with z.open(name) as src, open(os.path.join(dst_dir, 'svooc_tune.ko'), 'wb') as dst:
+                              dst.write(src.read())
+                          copied += 1
+          print(f'Extracted {copied} prebuilt .ko modules from {zpath}')
+          if copied == 0:
+              sys.exit(1)
+          PYEOF
 
       - name: Assemble module files & apply version
         id: meta
@@ -314,7 +365,7 @@ jobs:
           compression-level: 6
 
       - name: Publish GitHub Release & sync update.json
-        if: ${{ inputs.publish_release == true || startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'build_and_release' || inputs.mode == 'release_only')) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MOD_VER: ${{ steps.meta.outputs.version }}
