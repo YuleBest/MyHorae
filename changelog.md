@@ -1,3 +1,14 @@
+## v3.4
+
+- **SVOOC 内核控温全面升级为「普通充电分协议曲线直控」**：
+  - `svooc_tune.c` 新增 `oplus_voocphy_set_fastchg_current` 动态指令扫描挂钩（零硬编码偏移，跨 5.15 / 6.1 / 6.6 / 6.12 通用），取消旧探进等待逻辑，直接按用户普通充电曲线与每档自带滞回精准控流
+  - 新增「条件放宽满电限流 (`full_limit`)」：仅在低电压非恒压段（`vbat < 4.30V`）且未超电量/温度红线时解除低电量误锁 6W；进入恒压段或超温立即 100% 放行原厂保护，并始终严守 `min(temp_curr, batt_spec_curr)` 硬件规格硬上限
+- **曲线持久化与全局备份统一迁移至 `/data/adb/horae_policy/curves/`**：
+  - 隐藏旧版 `chg_inject` 曲线注入卡片，不再向 `/data/oplus_lib/` 写入充电曲线，模块升级不丢配置；`service.sh` 与 `horae.sh` 全局备份/还原同步适配
+- **WebUI 交互与协议识别优化**：
+  - 拟合壳温截止 / 电芯温度截止 / 主板温度截止 / 高电量截止统一升级为「横条 + 右侧可自由编辑数值」并置顶展示，搭配大视口分协议 SVG 折线图、折线曲率横条与低温满速延伸线
+  - 修复 PPS / UFCS / PD 快充被误显示为 `SVOOC` 的问题，折线图支持自动智能匹配当前充电协议并在下拉项标出 `· 当前`；KO 徽章直接显示实际加载的内核变体版本（如 `KO 已加载 (6.6)`）
+
 ## v3.3.1
 
 - **修复 6.12 机型 `cgcl=0` 问题（如 PLK110 一加 15）**：`svooc_tune.c` 的 `scan_strategy_get_data()` 升级为支持多跳寄存器传递追踪（`mov xD, xM`），完整识别 6.12 Clang 生成的 `mov x20, x0` → `mov x8, x20` 两跳指令形态，准确提取 `rows_off` / `cur_lvl_off` / `last_temp_off`，使 `cgcl_strategy_get_data` 挂钩在 6.12 内核上正常生效（`cgcl=1`）

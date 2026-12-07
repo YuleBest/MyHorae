@@ -1340,7 +1340,7 @@ pre.log-box {
 
 #paneCharging .chart-wrap {
   background: var(--glass-bg-sub); border: 1px solid var(--glass-border-subtle);
-  border-radius: 14px; padding: 6px 2px 2px; margin-bottom: 8px; position: relative;
+  border-radius: 14px; padding: 8px 4px 4px; margin: 0 -4px 8px; position: relative;
 }
 #paneCharging .chart-legend {
   display: flex; justify-content: space-between; align-items: center;

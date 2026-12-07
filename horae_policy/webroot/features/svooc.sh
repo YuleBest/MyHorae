@@ -112,7 +112,10 @@ load_svooc_conf() {
             ENABLE)        case "$_v" in 0|1) ENABLE="$_v" ;; esac ;;
             BYPASS_LED)    case "$_v" in 0|1) BYPASS_LED="$_v" ;; esac ;;
             BYPASS_SMART)  case "$_v" in 0|1) BYPASS_SMART="$_v" ;; esac ;;
+            BYPASS_FULL)   case "$_v" in 0|1) BYPASS_FULL="$_v" ;; esac ;;
             CFG_STEPS)     case "$_v" in ""|*[!0-9:,]*) ;; *) CFG_STEPS="$_v" ;; esac ;;
+            CFG_CURVE)     case "$_v" in ""|*[!0-9:,]*) ;; *) CFG_CURVE="$_v" ;; esac ;;
+            CFG_PUC_CURVE) case "$_v" in ""|*[!0-9:,]*) ;; *) CFG_PUC_CURVE="$_v" ;; esac ;;
             PROBE_HOLD_S)  case "$_v" in ""|*[!0-9]*) ;; *) PROBE_HOLD_S="$_v" ;; esac ;;
             HYST_TEMP)     case "$_v" in ""|*[!0-9]*) ;; *) HYST_TEMP="$_v" ;; esac ;;
             MAX_SLOPE)     case "$_v" in ""|*[!0-9]*) ;; *) MAX_SLOPE="$_v" ;; esac ;;
@@ -124,19 +127,70 @@ load_svooc_conf() {
     done < "$SVOOC_CONF"
 }
 
+# 从普通充电曲线文件提取指定协议的 temp01:ma:hyst01 点阵（按温度严格升序，最多 24 点）
+svooc_extract_curve_proto() {
+    _cfile="$1"
+    _proto="$2"
+    [ -r "$_cfile" ] || return 0
+    awk -v proto="$_proto" '
+        BEGIN { in_blk = 0; n = 0; last_t = -9999; start_tag = proto "_THERMAL_CONTROL_START"; end_tag = proto "_THERMAL_CONTROL_END" }
+        {
+            gsub(/\r/, "")
+            if ($0 == start_tag) { in_blk = 1; next }
+            if ($0 == end_tag)   { in_blk = 0; exit }
+            if (!in_blk) next
+            if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
+            cnt = split($0, a, ",")
+            if (cnt < 2) next
+            t = int(a[1] + 0)
+            ma = int(a[2] + 0)
+            h = (cnt >= 3) ? int(a[3] + 0) : 4
+            if (t < 200 || t > 600 || ma < 500 || ma > 12000) next
+            if (h < 0) h = 0
+            if (h > 50) h = 50
+            if (t <= last_t) next
+            if (n >= 24) next
+            last_t = t
+            n++
+            if (out != "") out = out ","
+            out = out t ":" ma ":" h
+        }
+        END { printf "%s", out }
+    ' "$_cfile" 2>/dev/null
+}
+
+svooc_resolve_curve_file() {
+    _cdir="${CUSTOM_DIR:-/data/adb/horae_policy/curves}"
+    if [ -r "$_cdir/charging_thermal_config_default.txt" ]; then
+        printf '%s' "$_cdir/charging_thermal_config_default.txt"
+        return 0
+    fi
+    if command -v find_odm_file >/dev/null 2>&1; then
+        _odm=$(find_odm_file "charging_thermal_config_default.txt")
+        if [ -n "$_odm" ] && [ -r "$_odm" ]; then
+            printf '%s' "$_odm"
+            return 0
+        fi
+    fi
+    return 1
+}
+
 cmd_svooc_tune_reload() {
     mkdir -p /data/adb/horae_policy 2>/dev/null
     ENABLE=0
     CFG_STEPS="405:22,415:18,425:15,435:12"
+    CFG_CURVE=""
+    CFG_PUC_CURVE=""
     PROBE_HOLD_S=12
     HYST_TEMP=4
     MAX_SLOPE=15
-    MAX_SAFE_TEMP=445
-    BATT_MAX_TEMP=480
+    MAX_SAFE_TEMP=440
+    BATT_MAX_TEMP=445
     STOP_SOC=80
     AP_MAX_TEMP=620
     BYPASS_LED=0
     BYPASS_SMART=1
+    BYPASS_FULL=1
     if [ -f "$SVOOC_CONF" ]; then
         load_svooc_conf
     else
@@ -146,18 +200,31 @@ CFG_STEPS="405:22,415:18,425:15,435:12"
 PROBE_HOLD_S=12
 HYST_TEMP=4
 MAX_SLOPE=15
-MAX_SAFE_TEMP=445
-BATT_MAX_TEMP=480
+MAX_SAFE_TEMP=440
+BATT_MAX_TEMP=445
 STOP_SOC=80
 AP_MAX_TEMP=620
 BYPASS_LED=0
 BYPASS_SMART=1
+BYPASS_FULL=1
 EOF
+    fi
+    # 优先从普通充电分协议曲线文件提取 SVOOC / PPS(UFCS) 曲线
+    _CFILE=$(svooc_resolve_curve_file)
+    if [ -n "$_CFILE" ] && [ -r "$_CFILE" ]; then
+        _EX_SV=$(svooc_extract_curve_proto "$_CFILE" "SVOOC")
+        [ -z "$_EX_SV" ] && _EX_SV=$(svooc_extract_curve_proto "$_CFILE" "VOOC")
+        [ -n "$_EX_SV" ] && CFG_CURVE="$_EX_SV"
+        _EX_PUC=$(svooc_extract_curve_proto "$_CFILE" "PPS")
+        [ -z "$_EX_PUC" ] && _EX_PUC=$(svooc_extract_curve_proto "$_CFILE" "UFCS")
+        [ -n "$_EX_PUC" ] && CFG_PUC_CURVE="$_EX_PUC"
     fi
     if [ ! -d "$SVOOC_PARAM" ]; then
         svooc_insmod_auto || { echo "ERR: insmod svooc_tune.ko failed (kernel mismatch)"; exit 1; }
     fi
     printf '%s\n' "$CFG_STEPS" > "$SVOOC_PARAM/cfg_steps" || { echo "ERR: invalid cfg_steps"; exit 1; }
+    [ -w "$SVOOC_PARAM/cfg_curve" ] && printf '%s\n' "$CFG_CURVE" > "$SVOOC_PARAM/cfg_curve" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/cfg_puc_curve" ] && printf '%s\n' "$CFG_PUC_CURVE" > "$SVOOC_PARAM/cfg_puc_curve" 2>/dev/null || true
     printf '%s\n' "$PROBE_HOLD_S" > "$SVOOC_PARAM/probe_hold_s" || exit 1
     printf '%s\n' "$HYST_TEMP" > "$SVOOC_PARAM/hyst_temp" || exit 1
     printf '%s\n' "$MAX_SLOPE" > "$SVOOC_PARAM/max_slope" || exit 1
@@ -167,9 +234,10 @@ EOF
     [ -w "$SVOOC_PARAM/ap_max_temp" ] && printf '%s\n' "${AP_MAX_TEMP:-620}" > "$SVOOC_PARAM/ap_max_temp" 2>/dev/null || true
     [ -w "$SVOOC_PARAM/bypass_led_on" ] && printf '%s\n' "${BYPASS_LED:-0}" > "$SVOOC_PARAM/bypass_led_on" 2>/dev/null || true
     [ -w "$SVOOC_PARAM/bypass_smart_chg" ] && printf '%s\n' "${BYPASS_SMART:-1}" > "$SVOOC_PARAM/bypass_smart_chg" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/bypass_full_limit" ] && printf '%s\n' "${BYPASS_FULL:-1}" > "$SVOOC_PARAM/bypass_full_limit" 2>/dev/null || true
     printf '1\n' > "$SVOOC_PARAM/reload" || { echo "ERR: kernel reload rejected"; exit 1; }
     printf '%s\n' "$ENABLE" > "$SVOOC_PARAM/enable" || exit 1
-    echo "OK: svooc_tune reloaded (enable=$ENABLE stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-620} led=${BYPASS_LED:-0} smart=${BYPASS_SMART:-1})"
+    echo "OK: svooc_tune reloaded (enable=$ENABLE stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-620} led=${BYPASS_LED:-0} smart=${BYPASS_SMART:-1} full=${BYPASS_FULL:-1})"
 }
 
 cmd_svooc_tune_apply() {
@@ -178,15 +246,17 @@ cmd_svooc_tune_apply() {
     _HOLD="${4:-12}"
     _HYST="${5:-4}"
     _SLOPE="${6:-15}"
-    _SAFE="${7:-445}"
-    _BTEMP="${8:-480}"
+    _SAFE="${7:-440}"
+    _BTEMP="${8:-445}"
     _SOC="${9:-80}"
     _AP="${10:-620}"
     _LED="${11:-0}"
     _SMART="${12:-1}"
+    _FULL="${13:-1}"
     echo "$_EN" | grep -qE '^[01]$' || { echo "ERR: invalid enable"; exit 1; }
     echo "$_LED" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_led"; exit 1; }
     echo "$_SMART" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_smart"; exit 1; }
+    echo "$_FULL" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_full"; exit 1; }
     echo "$_STEPS" | grep -qE '^[0-9:,]+$' || { echo "ERR: invalid steps format"; exit 1; }
     for _n in "$_HOLD" "$_HYST" "$_SLOPE" "$_SAFE" "$_BTEMP" "$_SOC" "$_AP"; do
         echo "$_n" | grep -qE '^[0-9]+$' || { echo "ERR: non-numeric param"; exit 1; }
@@ -194,7 +264,9 @@ cmd_svooc_tune_apply() {
     [ "$_SAFE" -ge 350 ] && [ "$_SAFE" -le 500 ] || { echo "ERR: max_safe_temp out of range (350..500)"; exit 1; }
     [ "$_BTEMP" -ge 350 ] && [ "$_BTEMP" -le 550 ] || { echo "ERR: batt_max_temp out of range (350..550)"; exit 1; }
     [ "$_SOC" -ge 1 ] && [ "$_SOC" -le 100 ] || { echo "ERR: stop_soc out of range (1..100)"; exit 1; }
-    [ "$_AP" -ge 400 ] && [ "$_AP" -le 850 ] || { echo "ERR: ap_max_temp out of range (400..850)"; exit 1; }
+    if [ "$_AP" -ne 0 ]; then
+        [ "$_AP" -ge 400 ] && [ "$_AP" -le 850 ] || { echo "ERR: ap_max_temp out of range (0 or 400..850)"; exit 1; }
+    fi
     mkdir -p /data/adb/horae_policy 2>/dev/null
     cat > "$SVOOC_CONF.tmp" <<EOF
 ENABLE=$_EN
@@ -208,6 +280,7 @@ STOP_SOC=$_SOC
 AP_MAX_TEMP=$_AP
 BYPASS_LED=$_LED
 BYPASS_SMART=$_SMART
+BYPASS_FULL=$_FULL
 EOF
     mv -f "$SVOOC_CONF.tmp" "$SVOOC_CONF"
     if [ -d "$SVOOC_PARAM" ] || [ -f "$SVOOC_KO" ]; then

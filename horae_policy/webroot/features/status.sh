@@ -170,6 +170,18 @@ EOF
     SV_AP="620"
     SV_LED="0"
     SV_SMART="1"
+    SV_FULL="1"
+    SV_VP_OK="0"
+    SV_KO_TAG="${_KTAG:-$_KVER}"
+    if [ -f /data/adb/horae_policy/ko_good ]; then
+        _kg_line=$(head -n 1 /data/adb/horae_policy/ko_good 2>/dev/null | tr -d '\r\n')
+        _kg_ko="${_kg_line#*|}"
+        _kg_dir="${_kg_ko%/svooc_tune.ko}"
+        _kg_tag="${_kg_dir##*/}"
+        case "$_kg_tag" in
+            [0-9]*) SV_KO_TAG="$_kg_tag" ;;
+        esac
+    fi
     [ -f "$SVOOC_KO" ] && SV_KO="true"
     if [ -f "$SVOOC_CONF" ]; then
         load_svooc_conf
@@ -184,6 +196,7 @@ EOF
         SV_AP="${AP_MAX_TEMP:-$SV_AP}"
         SV_LED="${BYPASS_LED:-$SV_LED}"
         SV_SMART="${BYPASS_SMART:-$SV_SMART}"
+        SV_FULL="${BYPASS_FULL:-$SV_FULL}"
     fi
     if [ -d "$SVOOC_PARAM" ]; then
         SV_LOADED="true"
@@ -199,6 +212,13 @@ EOF
         if [ -r "$SVOOC_PARAM/bypass_smart_chg" ]; then
             SV_SMART=$(cat "$SVOOC_PARAM/bypass_smart_chg" 2>/dev/null | tr -d '\r\n ')
             case "$SV_SMART" in Y|y|1) SV_SMART="1" ;; *) SV_SMART="0" ;; esac
+        fi
+        if [ -r "$SVOOC_PARAM/bypass_full_limit" ]; then
+            SV_FULL=$(cat "$SVOOC_PARAM/bypass_full_limit" 2>/dev/null | tr -d '\r\n ')
+            case "$SV_FULL" in Y|y|1) SV_FULL="1" ;; *) SV_FULL="0" ;; esac
+        fi
+        if [ -r "$SVOOC_PARAM/vp_ok" ]; then
+            SV_VP_OK=$(cat "$SVOOC_PARAM/vp_ok" 2>/dev/null | tr -d '\r\n ')
         fi
         if [ -r "$SVOOC_PARAM/status" ]; then
             read -r _kp SV_READY SV_MIN SV_MAX SV_SMAX SV_IDX SV_TEMP SV_OUT _c _o < "$SVOOC_PARAM/status" 2>/dev/null
@@ -233,12 +253,14 @@ EOF
     SV_HOLD=$(num_or "$SV_HOLD" 12)
     SV_HYST=$(num_or "$SV_HYST" 4)
     SV_SLOPE=$(num_or "$SV_SLOPE" 15)
-    SV_SAFE=$(num_or "$SV_SAFE" 445)
-    SV_BTEMP=$(num_or "$SV_BTEMP" 480)
+    SV_SAFE=$(num_or "$SV_SAFE" 440)
+    SV_BTEMP=$(num_or "$SV_BTEMP" 445)
     SV_SOC=$(num_or "$SV_SOC" 80)
     SV_AP=$(num_or "$SV_AP" 620)
     SV_LED=$(num_or "$SV_LED" 0)
     SV_SMART=$(num_or "$SV_SMART" 1)
+    SV_FULL=$(num_or "$SV_FULL" 1)
+    SV_VP_OK=$(num_or "$SV_VP_OK" 0)
 
     NEGO_PWR=$(cat /sys/class/oplus_chg/common/cpa_power 2>/dev/null)
     if [ -z "$NEGO_PWR" ] || [ "$NEGO_PWR" = "0" ]; then
@@ -249,11 +271,11 @@ EOF
     fi
     NEGO_PWR=$(num_or "$NEGO_PWR" 0)
 
-    printf '{"pid":"%s","injected":%s,"temp":%s,"vbat":%s,"soc":%s,"curr":%s,"vbus":%s,"ibus":%s,"nego_pwr":%s,"cool_down":%s,"fast_type":%s,"usb_online":%s,"usb_type":"%s","usb_sub":"%s","vooc_eff":"%s","wired_eff":"%s","has_default":%s,"has_hyper":%s,"mtk_supported":%s,"mtk_pid":"%s","mtk_injected":%s,"mtk_chg_disabled":%s,"ap_ntc":%s,"mtk_cooler_state":%s,"votable_supported":%s,"votable_writable":%s,"cd_force_active":%s,"cd_force_val":%s,"cd_eff":"%s","chg_vname":"%s","chg_force_active":%s,"chg_force_val":%s,"chg_eff":"%s","vooc_ing":%s,"pps_ing":%s,"vp_votes":"%s","vot_src":"%s","vot_items":"%s","sv_ko":%s,"sv_loaded":%s,"sv_en":%s,"sv_ready":%s,"sv_min":%s,"sv_max":%s,"sv_smax":%s,"sv_idx":%s,"sv_temp":%s,"sv_out":%s,"sv_steps":"%s","sv_hold":%s,"sv_hyst":%s,"sv_slope":%s,"sv_safe":%s,"sv_btemp":%s,"sv_soc":%s,"sv_ap":%s,"sv_led":%s,"sv_smart":%s}\n' \
+    printf '{"pid":"%s","injected":%s,"temp":%s,"vbat":%s,"soc":%s,"curr":%s,"vbus":%s,"ibus":%s,"nego_pwr":%s,"cool_down":%s,"fast_type":%s,"usb_online":%s,"usb_type":"%s","usb_sub":"%s","vooc_eff":"%s","wired_eff":"%s","has_default":%s,"has_hyper":%s,"mtk_supported":%s,"mtk_pid":"%s","mtk_injected":%s,"mtk_chg_disabled":%s,"ap_ntc":%s,"mtk_cooler_state":%s,"votable_supported":%s,"votable_writable":%s,"cd_force_active":%s,"cd_force_val":%s,"cd_eff":"%s","chg_vname":"%s","chg_force_active":%s,"chg_force_val":%s,"chg_eff":"%s","vooc_ing":%s,"pps_ing":%s,"vp_votes":"%s","vot_src":"%s","vot_items":"%s","sv_ko":%s,"sv_loaded":%s,"sv_en":%s,"sv_ready":%s,"sv_min":%s,"sv_max":%s,"sv_smax":%s,"sv_idx":%s,"sv_temp":%s,"sv_out":%s,"sv_steps":"%s","sv_hold":%s,"sv_hyst":%s,"sv_slope":%s,"sv_safe":%s,"sv_btemp":%s,"sv_soc":%s,"sv_ap":%s,"sv_led":%s,"sv_smart":%s,"sv_full":%s,"sv_vp_ok":%s,"sv_ko_tag":"%s"}\n' \
         "$PID" "$INJECTED" "$TEMP" "$VBAT" "$SOC" "$CURR" "$USB_VBUS" "$IBUS" "$NEGO_PWR" "$COOL" "$FAST" "$USB_ONLINE" "$USB_TYPE" "$USB_SUB" "${VOOC_EFF:-0}" "${WIRED_EFF:-0}" "$HAS_DEFAULT" "$HAS_HYPER" \
         "$MTK_SUP" "$MTK_PID" "$MTK_INJ" "$MTK_DIS" "$AP_NTC" "$MTK_COOL_STATE" \
         "$VOT_SUP" "$VOT_WR" "$CD_ACT" "$CD_VAL" "$CD_EFF" "$CHG_VNAME" "$CHG_VACT" "$CHG_VVAL" "$CHG_VEFF" \
         "$VOOC_ING" "$PPS_ING" "$VP_VOTES" "$VOT_ACTIVE_SRC" "$VOT_ITEMS" \
         "$SV_KO" "$SV_LOADED" "$SV_EN" "$SV_READY" "$SV_MIN" "$SV_MAX" "$SV_SMAX" "$SV_IDX" "$SV_TEMP" "$SV_OUT" \
-        "$SV_STEPS" "$SV_HOLD" "$SV_HYST" "$SV_SLOPE" "$SV_SAFE" "$SV_BTEMP" "$SV_SOC" "$SV_AP" "$SV_LED" "$SV_SMART"
+        "$SV_STEPS" "$SV_HOLD" "$SV_HYST" "$SV_SLOPE" "$SV_SAFE" "$SV_BTEMP" "$SV_SOC" "$SV_AP" "$SV_LED" "$SV_SMART" "$SV_FULL" "$SV_VP_OK" "$SV_KO_TAG"
 }

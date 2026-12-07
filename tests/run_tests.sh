@@ -238,6 +238,24 @@ else
     fail "T8 svooc_insmod_auto circuit breaker test failed (rc=$T8_RC)"
 fi
 
+# ------------------------------------------------------------
+# T9: svooc_extract_curve_proto() 分协议普通充电曲线提取单测
+# ------------------------------------------------------------
+SIM_CURVE="$TMP_DIR/charging_thermal_config_default.txt"
+printf 'SCREENOFF_START\r\nSVOOC_THERMAL_CONTROL_START\r\n344,6100,02\r\n388,2500,04\r\n388,2400,04\r\n415,1500,03\r\nSVOOC_THERMAL_CONTROL_END\r\nPPS_THERMAL_CONTROL_START\r\n360,4000,04\r\n405,2000,05\r\nPPS_THERMAL_CONTROL_END\r\n' > "$SIM_CURVE"
+
+T9_RES=$(
+    . "$MOD_DIR/webroot/features/svooc.sh"
+    _sv=$(svooc_extract_curve_proto "$SIM_CURVE" "SVOOC")
+    _pps=$(svooc_extract_curve_proto "$SIM_CURVE" "PPS")
+    echo "${_sv}|${_pps}"
+)
+if [ "$T9_RES" = "344:6100:2,388:2500:4,415:1500:3|360:4000:4,405:2000:5" ]; then
+    pass "T9 svooc_extract_curve_proto parses SVOOC/PPS curves cleanly (CRLF & dedup safe)"
+else
+    fail "T9 svooc_extract_curve_proto mismatch: got '$T9_RES'"
+fi
+
 log_line "========================================"
 log_line "Summary: PASS=$PASS  FAIL=$FAIL"
 

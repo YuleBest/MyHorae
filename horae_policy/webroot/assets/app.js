@@ -2035,7 +2035,7 @@ const CHG_PROTO_NAMES = {
 
 let chgInited = false;
 let chgPollTimer = null;
-let chgCurrentFile = 'charging_hyper_mode_config.txt';
+let chgCurrentFile = 'charging_thermal_config_default.txt';
 let chgEditorMode = 'visual';
 let chgRawLines = [];
 let chgParsedSections = [];
@@ -2096,16 +2096,21 @@ function chgToggleDualCell(checked) {
   chgRenderMetrics();
 }
 
+let chgUserPickedProto = false;
+
 function chgFormatProtocol(s) {
   if (!s || Number(s.usb_online) === 0) return '未充电';
   const ft = Number(s.fast_type) || 0;
-  if (ft === 1) return 'VOOC';
-  if (ft >= 2) return 'SVOOC';
   const sub = String(s.usb_sub || '').toUpperCase();
   const typ = String(s.usb_type || '').toUpperCase();
-  if (sub === 'PD_PPS') return 'PPS';
+  const vsrc = String(s.vot_src || '').toUpperCase();
+  if (sub.includes('UFCS') || typ.includes('UFCS') || vsrc === 'UFCS_CURR') return 'UFCS';
+  if (Number(s.pps_ing) === 1 || sub.includes('PPS') || typ.includes('PPS') || vsrc === 'PPS_CURR') return 'PPS';
+  if (Number(s.vooc_ing) === 1) return ft === 1 ? 'VOOC' : 'SVOOC';
   if (sub === 'PD' || sub === 'PD_DRP' || typ === 'USB_PD') return 'PD';
-  if (sub === 'UFCS') return 'UFCS';
+  if (sub.includes('QC') || typ.includes('QC') || typ === 'USB_HVDCP' || typ === 'USB_HVDCP_3') return 'QC';
+  if (ft === 1) return 'VOOC';
+  if (ft >= 2 && (sub === 'DCP' || typ === 'USB_DCP' || sub === '')) return 'SVOOC';
   if (sub === 'DCP' || typ === 'USB_DCP') return 'DCP';
   if (sub === 'CDP' || typ === 'USB_CDP') return 'CDP';
   if (sub === 'SDP' || typ === 'USB') return 'SDP';
@@ -2452,7 +2457,8 @@ async function chgRefreshStatus() {
       const ready = Number(s.sv_ready) === 1;
       if (koBadge) {
         if (loaded) {
-          koBadge.textContent = 'KO 已加载';
+          const tag = s.sv_ko_tag ? ` (${s.sv_ko_tag})` : '';
+          koBadge.textContent = `KO 已加载${tag}`;
           koBadge.style.backgroundColor = 'var(--chg-ok-bg)';
           koBadge.style.color = 'var(--chg-ok)';
         } else if (hasKo) {
@@ -2465,11 +2471,6 @@ async function chgRefreshStatus() {
           koBadge.style.color = 'var(--md-error)';
         }
       }
-      if (svBadge) {
-        svBadge.textContent = !loaded ? '未生效' : (en ? (ready ? '探进生效中' : '已启用 · 待插电') : '未启用');
-        svBadge.style.backgroundColor = (loaded && en) ? 'var(--md-primary-container)' : 'var(--md-surface-container-highest)';
-        svBadge.style.color = (loaded && en) ? 'var(--md-on-primary-container)' : 'var(--md-on-surface-variant)';
-      }
       if (svSw && !chgIsBusy && !_chgSwitchesDirty) {
         svSw.checked = loaded && en;
         svSw.disabled = !hasKo && !loaded;
@@ -2477,6 +2478,11 @@ async function chgRefreshStatus() {
       if (svSub) {
         if (!hasKo && !loaded) {
           svSub.textContent = '当前内核版本未找到匹配的 svooc_tune.ko';
+        } else if (Number(s.sv_vp_ok) === 1) {
+          const cur = (loaded && en && ready && Number(s.sv_out) > 0)
+            ? ` · 壳温 ${(Number(s.sv_temp)/10).toFixed(1)}°C → ${(Number(s.sv_out)/10).toFixed(1)}A`
+            : '';
+          svSub.textContent = `voocphy 曲线直控已就绪 · /data/adb/horae_policy/curves/${cur}`;
         } else {
           const isMa = Number(s.sv_max) > 100;
           const unit = isMa ? 'mA' : '档';
@@ -2490,15 +2496,33 @@ async function chgRefreshStatus() {
         if ($('svHoldInput') && s.sv_hold !== undefined) $('svHoldInput').value = s.sv_hold;
         if ($('svHystInput') && s.sv_hyst !== undefined) $('svHystInput').value = svDeciToStr(s.sv_hyst);
         if ($('svSlopeInput') && s.sv_slope !== undefined) $('svSlopeInput').value = svDeciToStr(s.sv_slope);
-        if ($('svSafeTempInput') && s.sv_safe !== undefined) $('svSafeTempInput').value = svDeciToStr(s.sv_safe);
-        if ($('svBattTempInput') && s.sv_btemp !== undefined) $('svBattTempInput').value = svDeciToStr(s.sv_btemp);
-        if ($('svStopSocInput') && s.sv_soc !== undefined) $('svStopSocInput').value = s.sv_soc;
-        if ($('svApMaxInput') && s.sv_ap !== undefined) $('svApMaxInput').value = svDeciToStr(s.sv_ap);
+        if ($('svSafeTempInput') && s.sv_safe !== undefined) {
+          const v = svDeciToStr(s.sv_safe);
+          $('svSafeTempInput').value = v;
+          if ($('svSafeTempSlider')) $('svSafeTempSlider').value = v;
+        }
+        if ($('svBattTempInput') && s.sv_btemp !== undefined) {
+          const v = svDeciToStr(s.sv_btemp);
+          $('svBattTempInput').value = v;
+          if ($('svBattTempSlider')) $('svBattTempSlider').value = v;
+        }
+        if ($('svStopSocInput') && s.sv_soc !== undefined) {
+          $('svStopSocInput').value = s.sv_soc;
+          if ($('svStopSocSlider') && Number(s.sv_soc) >= 50) $('svStopSocSlider').value = s.sv_soc;
+        }
+        if ($('svApMaxInput') && s.sv_ap !== undefined) {
+          const v = svDeciToStr(s.sv_ap);
+          $('svApMaxInput').value = v;
+          if ($('svApMaxSlider') && Number(v) >= 45) $('svApMaxSlider').value = v;
+        }
+        if ($('svBypassFullSwitch') && s.sv_full !== undefined) $('svBypassFullSwitch').checked = Number(s.sv_full) === 1;
         if ($('svBypassLedSwitch') && s.sv_led !== undefined) $('svBypassLedSwitch').checked = Number(s.sv_led) === 1;
         if ($('svBypassSmartSwitch') && s.sv_smart !== undefined) $('svBypassSmartSwitch').checked = Number(s.sv_smart) === 1;
       }
     }
-    if (chgEditorMode === 'visual' && tempChanged && chgDraggingIdx === -1) chgRenderChart();
+    const protoSwitched = chgAutoMatchLiveProto(s);
+    if (!protoSwitched && chgEditorMode === 'visual' && tempChanged && chgDraggingIdx === -1) chgRenderChart();
+    chgRenderProtoBar();
     chgUpdateSourceBtns();
   } catch (e) {
     const badge = $('chgInjectBadge');
@@ -2570,14 +2594,26 @@ function chgSerializeVisualToText() {
   return out.join('\n');
 }
 
+function chgAutoMatchLiveProto(s) {
+  if (chgUserPickedProto || chgIsDirty || chgDraggingIdx !== -1 || !chgParsedSections.length) return false;
+  if (!s || Number(s.usb_online) === 0) return false;
+  const live = chgFormatProtocol(s);
+  if (!live || live === chgActiveProto) return false;
+  if (!chgParsedSections.some(sec => sec.name === live)) return false;
+  chgSelectProto(live, false);
+  return true;
+}
+
 function chgRenderProtoBar() {
   const sel = $('chgProtoSelect');
   if (!sel) return;
+  const liveProto = (chgLastStatus && Number(chgLastStatus.usb_online) !== 0) ? chgFormatProtocol(chgLastStatus) : '';
   sel.innerHTML = chgParsedSections.map(s => {
     const label = CHG_PROTO_NAMES[s.name] || s.name;
     const maxCurr = s.rows.length ? Math.max(...s.rows.map(r => r.curr)) : 0;
     const currTag = maxCurr > 0 ? ` · 最高 ${(maxCurr / 1000).toFixed(1)}A` : '';
-    return `<option value="${s.name}" ${s.name === chgActiveProto ? 'selected' : ''}>${label} (${s.rows.length}档${currTag})</option>`;
+    const liveTag = (liveProto && s.name === liveProto) ? ' · 当前' : '';
+    return `<option value="${s.name}" ${s.name === chgActiveProto ? 'selected' : ''}>${label} (${s.rows.length}档${currTag}${liveTag})</option>`;
   }).join('');
 }
 
@@ -2618,7 +2654,8 @@ function chgZoomChart(factor, anchorT, anchorC) {
   chgRenderChart();
 }
 
-function chgSelectProto(name) {
+function chgSelectProto(name, fromUser) {
+  if (fromUser) chgUserPickedProto = true;
   chgActiveProto = name;
   chgSelectedIdx = 0;
   chgResetZoom();
@@ -2650,8 +2687,8 @@ function chgRenderChart() {
   const rows = sec.rows;
   if (chgSelectedIdx >= rows.length) chgSelectedIdx = rows.length - 1;
 
-  const pad = { l: 36, r: 10, t: 22, b: 26 };
-  const W = 600, H = 360;
+  const pad = { l: 42, r: 22, t: 26, b: 30 };
+  const W = 460, H = 320;
   const pw = W - pad.l - pad.r;
   const ph = H - pad.t - pad.b;
 
@@ -2660,8 +2697,8 @@ function chgRenderChart() {
   const currs = rows.map(r => r.curr);
   const rawMinT = Math.min(...temps, minHystT);
   const rawMaxT = Math.max(...temps);
-  const baseMinT = rawMinT - 5;
-  const baseMaxT = Math.max(rawMinT + 20, rawMaxT + 5);
+  const baseMinT = rawMinT - 10;
+  const baseMaxT = Math.max(rawMinT + 25, rawMaxT + 10);
   const baseMaxC = Math.max(2000, Math.ceil((Math.max(...currs) + 500) / 1000) * 1000);
   const baseMinC = 0;
 
@@ -2691,7 +2728,7 @@ function chgRenderChart() {
       <stop offset="100%" stop-color="var(--md-primary)" stop-opacity="0.02"/>
     </linearGradient>
     <clipPath id="chgPlotClip">
-      <rect x="${pad.l}" y="${pad.t}" width="${pw}" height="${ph}"/>
+      <rect x="${pad.l - 12}" y="${pad.t - 12}" width="${pw + 24}" height="${ph + 24}"/>
     </clipPath>
   </defs>`);
 
@@ -2700,28 +2737,40 @@ function chgRenderChart() {
     const c = minC + ((maxC - minC) / ySteps) * i;
     const y = yOf(c);
     parts.push(`<line x1="${pad.l}" y1="${y}" x2="${W - pad.r}" y2="${y}" stroke="var(--md-outline-variant)" stroke-opacity="0.45" stroke-dasharray="3,4"/>`);
-    parts.push(`<text x="${pad.l - 4}" y="${y + 4}" text-anchor="end" fill="var(--md-on-surface-variant)" font-size="10.5">${(c / 1000).toFixed(1)}A</text>`);
+    parts.push(`<text x="${pad.l - 5}" y="${y + 4}" text-anchor="end" fill="var(--md-on-surface-variant)" font-size="11.5">${(c / 1000).toFixed(1)}A</text>`);
   }
 
   const tSpan = maxT - minT;
-  const tStep = tSpan <= 20 ? 5 : 10;
+  const tStep = tSpan <= 25 ? 5 : 10;
   const firstTick = Math.ceil(minT / tStep) * tStep;
   for (let t = firstTick; t <= maxT; t += tStep) {
     const x = xOf(t);
     parts.push(`<line x1="${x}" y1="${pad.t}" x2="${x}" y2="${H - pad.b}" stroke="var(--md-outline-variant)" stroke-opacity="0.35" stroke-dasharray="3,4"/>`);
     const label = tStep === 5 ? (t / 10).toFixed(1) : (t / 10).toFixed(0);
-    parts.push(`<text x="${x}" y="${H - pad.b + 17}" text-anchor="middle" fill="var(--md-on-surface-variant)" font-size="10.5">${label}℃</text>`);
+    parts.push(`<text x="${x}" y="${H - pad.b + 18}" text-anchor="middle" fill="var(--md-on-surface-variant)" font-size="11.5">${label}℃</text>`);
   }
 
+  const isCpProto = (sec.name === 'SVOOC' || sec.name === 'VOOC' || sec.name === 'PPS' || sec.name === 'UFCS');
+  parts.push(`<text x="${pad.l}" y="${pad.t - 10}" text-anchor="start" fill="var(--md-on-surface-variant)" font-size="10.5">${isCpProto ? '纵轴: 电荷泵输入电流 (入电池约×2)' : '纵轴: 充电电流上限 (A)'}</text>`);
+
   parts.push(`<g clip-path="url(#chgPlotClip)">`);
-  if (chgLiveTempDeci >= minT && chgLiveTempDeci <= maxT) {
-    const lx = xOf(chgLiveTempDeci);
-    parts.push(`<line x1="${lx}" y1="${pad.t}" x2="${lx}" y2="${H - pad.b}" stroke="var(--chg-ok)" stroke-width="1.6" stroke-dasharray="4,3"/>`);
+  const svLiveT = Number(chgLastStatus?.sv_temp) || 0;
+  const chartLiveT = (svLiveT > 0 && svLiveT < 900) ? svLiveT : chgLiveTempDeci;
+  const liveLblPrefix = (svLiveT > 0 && svLiveT < 900) ? '壳温' : '电池';
+  const hasLiveT = chartLiveT > 0 && chartLiveT < 900;
+  if (hasLiveT && chartLiveT >= minT && chartLiveT <= maxT) {
+    const lx = xOf(chartLiveT);
+    parts.push(`<line x1="${lx}" y1="${pad.t}" x2="${lx}" y2="${H - pad.b}" stroke="var(--chg-ok)" stroke-width="1.8" stroke-dasharray="4,3"/>`);
   }
 
   const sortedForLine = [...rows].sort((a, b) => a.temp - b.temp);
+  const firstPtX = xOf(sortedForLine[0].temp);
+  const firstPtY = yOf(sortedForLine[0].curr);
+  if (firstPtX > pad.l) {
+    parts.push(`<line x1="${pad.l}" y1="${firstPtY.toFixed(1)}" x2="${firstPtX.toFixed(1)}" y2="${firstPtY.toFixed(1)}" stroke="var(--md-primary)" stroke-width="2.4" stroke-dasharray="5,4" opacity="0.7"/>`);
+  }
   const pts = sortedForLine.map(r => `${xOf(r.temp).toFixed(1)},${yOf(r.curr).toFixed(1)}`);
-  const areaPts = [`${xOf(sortedForLine[0].temp).toFixed(1)},${yOf(minC).toFixed(1)}`, ...pts, `${xOf(sortedForLine[sortedForLine.length - 1].temp).toFixed(1)},${yOf(minC).toFixed(1)}`];
+  const areaPts = [`${pad.l.toFixed(1)},${yOf(minC).toFixed(1)}`, `${pad.l.toFixed(1)},${firstPtY.toFixed(1)}`, ...pts, `${xOf(sortedForLine[sortedForLine.length - 1].temp).toFixed(1)},${yOf(minC).toFixed(1)}`];
   parts.push(`<polygon points="${areaPts.join(' ')}" fill="url(#chgAreaGrad)"/>`);
   parts.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="var(--md-primary)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`);
 
@@ -2739,16 +2788,23 @@ function chgRenderChart() {
     }
     parts.push(`<circle cx="${x}" cy="${y}" r="${isSel ? 6.5 : 5}" fill="${isSel ? 'var(--md-primary)' : 'var(--md-surface-container-lowest)'}" stroke="var(--md-primary)" stroke-width="2.5" style="cursor:grab;"/>`);
     const tier = idx % 3;
-    const offsetY = tier === 0 ? -10 : (tier === 1 ? 16 : -22);
+    const offsetY = tier === 0 ? -11 : (tier === 1 ? 17 : -24);
     const labelY = Math.min(H - pad.b - 6, Math.max(pad.t + 12, y + offsetY));
-    const labelX = Math.min(W - pad.r - 32, Math.max(pad.l + 32, x));
-    parts.push(`<text x="${labelX}" y="${labelY}" text-anchor="middle" fill="${isSel ? 'var(--md-primary)' : 'var(--md-on-surface)'}" font-size="${isSel ? 11 : 10}" font-weight="${isSel ? 700 : 600}">${Math.round(r.temp / 10)}℃/${(r.curr / 1000).toFixed(1)}A</text>`);
+    const labelX = Math.min(W - pad.r - 24, Math.max(pad.l + 24, x));
+    parts.push(`<text x="${labelX}" y="${labelY}" text-anchor="middle" fill="${isSel ? 'var(--md-primary)' : 'var(--md-on-surface)'}" font-size="${isSel ? 11.5 : 10.5}" font-weight="${isSel ? 700 : 600}">${(r.temp / 10).toFixed(1)}℃/${(r.curr / 1000).toFixed(1)}A</text>`);
   });
   parts.push(`</g>`);
 
-  if (chgLiveTempDeci >= minT && chgLiveTempDeci <= maxT) {
-    const lx = xOf(chgLiveTempDeci);
-    parts.push(`<text x="${lx}" y="${pad.t - 6}" text-anchor="middle" fill="var(--chg-ok)" font-size="10.5" font-weight="700">当前 ${(chgLiveTempDeci / 10).toFixed(1)}℃</text>`);
+  if (hasLiveT) {
+    if (chartLiveT < minT) {
+      parts.push(`<line x1="${pad.l + 1}" y1="${pad.t}" x2="${pad.l + 1}" y2="${H - pad.b}" stroke="var(--chg-ok)" stroke-width="2" stroke-dasharray="3,3"/>`);
+      parts.push(`<text x="${W - pad.r}" y="${pad.t - 10}" text-anchor="end" fill="var(--chg-ok)" font-size="11" font-weight="700">◀ ${liveLblPrefix} ${(chartLiveT / 10).toFixed(1)}℃ (满速档)</text>`);
+    } else if (chartLiveT > maxT) {
+      parts.push(`<line x1="${W - pad.r - 1}" y1="${pad.t}" x2="${W - pad.r - 1}" y2="${H - pad.b}" stroke="var(--md-error)" stroke-width="2" stroke-dasharray="3,3"/>`);
+      parts.push(`<text x="${W - pad.r}" y="${pad.t - 10}" text-anchor="end" fill="var(--md-error)" font-size="11" font-weight="700">${liveLblPrefix} ${(chartLiveT / 10).toFixed(1)}℃ ▶</text>`);
+    } else {
+      parts.push(`<text x="${W - pad.r}" y="${pad.t - 10}" text-anchor="end" fill="var(--chg-ok)" font-size="11" font-weight="700">${liveLblPrefix} ${(chartLiveT / 10).toFixed(1)}℃</text>`);
+    }
   }
 
   svg.innerHTML = parts.join('');
@@ -2761,8 +2817,8 @@ function chgInitChartDrag() {
   const clientToSvg = (clientX, clientY) => {
     const rect = svg.getBoundingClientRect();
     return {
-      x: ((clientX - rect.left) / rect.width) * 600,
-      y: ((clientY - rect.top) / rect.height) * 360
+      x: ((clientX - rect.left) / rect.width) * 460,
+      y: ((clientY - rect.top) / rect.height) * 320
     };
   };
 
@@ -3204,7 +3260,7 @@ function chgApplyRawToUi() {
 function chgUpdateSourceBtns() {
   const c = $('chgBtnSrcCurrent');
   const f = $('chgBtnSrcFactory');
-  const isLiveCustom = !!(chgLastStatus && chgLastStatus.injected);
+  const isLiveCustom = chgSourceType === 'custom';
   if (c) {
     c.classList.toggle('active', chgSourceMode === 'current');
     c.classList.toggle('live-on', isLiveCustom);
@@ -3225,15 +3281,15 @@ async function chgReloadSource(mode) {
 }
 
 async function chgLoadFile(name, mode = chgSourceMode) {
-  chgCurrentFile = name;
+  chgCurrentFile = name || 'charging_thermal_config_default.txt';
   chgSourceMode = mode === 'factory' ? 'factory' : 'current';
   chgUpdateSourceBtns();
-  const isHyper = name === 'charging_hyper_mode_config.txt';
-  $('chgModeSlider').setAttribute('data-mode', isHyper ? 'hyper' : 'default');
-  $('chgTabHyper').classList.toggle('active', isHyper);
-  $('chgTabDefault').classList.toggle('active', !isHyper);
+  const isHyper = chgCurrentFile === 'charging_hyper_mode_config.txt';
+  if ($('chgModeSlider')) $('chgModeSlider').setAttribute('data-mode', isHyper ? 'hyper' : 'default');
+  if ($('chgTabHyper')) $('chgTabHyper').classList.toggle('active', isHyper);
+  if ($('chgTabDefault')) $('chgTabDefault').classList.toggle('active', !isHyper);
   try {
-    const out = await chgKsuExec(`sh "${CHG_CTL}" read "${name}" "${chgSourceMode}"`);
+    const out = await chgKsuExec(`sh "${CHG_CTL}" read "${chgCurrentFile}" "${chgSourceMode}"`);
     const firstNl = out.indexOf('\n');
     const head = firstNl >= 0 ? out.slice(0, firstNl).trim() : '';
     const body = firstNl >= 0 ? out.slice(firstNl + 1) : out;
@@ -3242,6 +3298,10 @@ async function chgLoadFile(name, mode = chgSourceMode) {
     else chgSourceType = 'official';
     chgMarkDirty(false);
     chgParseConfigText(body);
+    if (!chgActiveProto || !chgParsedSections.some(s => s.name === chgActiveProto)) {
+      const svSec = chgParsedSections.find(s => s.name === 'SVOOC') || chgParsedSections[0];
+      if (svSec) chgActiveProto = svSec.name;
+    }
     const ed = $('chgRawEditor');
     if (ed) ed.value = body;
     const title = $('chgRawCardTitle');
@@ -3403,6 +3463,23 @@ function svReadDeci(id, fallback) {
   return Math.round(n * 10);
 }
 
+function svSyncCutoffSlider(sliderId, inputId, val, fromSlider) {
+  _svTuneUserEditing = true;
+  const sl = $(sliderId);
+  const inp = $(inputId);
+  if (fromSlider) {
+    if (inp) inp.value = String(val);
+  } else {
+    const n = parseFloat(val);
+    if (sl && Number.isFinite(n)) {
+      const mn = parseFloat(sl.min);
+      const mx = parseFloat(sl.max);
+      if (n >= mn && n <= mx) sl.value = String(n);
+    }
+  }
+  chgMarkPending();
+}
+
 async function svoocTuneToggle(checked) {
   await svoocTuneApply(checked ? 1 : 0);
 }
@@ -3420,6 +3497,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   const apMax = svReadDeci('svApMaxInput');
   const bypassLed = $('svBypassLedSwitch')?.checked ? 1 : 0;
   const bypassSmart = $('svBypassSmartSwitch') ? ($('svBypassSmartSwitch').checked ? 1 : 0) : 1;
+  const bypassFull = $('svBypassFullSwitch') ? ($('svBypassFullSwitch').checked ? 1 : 0) : 1;
 
   if (!/^[0-9:,]+$/.test(steps)) {
     throw new Error('阶梯格式错误（壳温单位 0.1°C），示例: 405:22,415:18,425:15,435:12');
@@ -3430,7 +3508,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   // 与内核 clamp 边界保持一致，超界直接拦下而不是让它静默截断后与 UI 显示不一致
   const svRangeErrs = [];
   if (hyst < 1 || hyst > 30) svRangeErrs.push(`升档降温滞回需在 0.1~3.0°C (当前 ${svDeciToStr(hyst)})`);
-  if (slope < 1 || slope > 100) svRangeErrs.push(`升档最大温升需在 0.1~10.0°C/分 (当前 ${svDeciToStr(slope)})`);
+  if (slope < 1 || slope > 100) svRangeErrs.push(`前瞻最大温升需在 0.1~10.0°C/分 (当前 ${svDeciToStr(slope)})`);
   if (safeT < 350 || safeT > 500) svRangeErrs.push(`壳温退回红线需在 35.0~50.0°C (当前 ${svDeciToStr(safeT)})`);
   if (battT < 380 || battT > 520) svRangeErrs.push(`电芯退回红线需在 38.0~52.0°C (当前 ${svDeciToStr(battT)})`);
   if (hold < 2 || hold > 120) svRangeErrs.push(`升档稳态等待需在 2~120 秒 (当前 ${hold})`);
@@ -3440,14 +3518,14 @@ async function svoocTuneApplyCore(forceEnable, silent) {
     throw new Error(svRangeErrs.join('；'));
   }
   const out = await chgKsuExec(
-    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart}`
+    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull}`
   );
   _svTuneUserEditing = false;
   if (out && out.includes('ERR:')) {
     throw new Error(out.trim());
   }
   if (!silent) {
-    toast(`SVOOC 探进已热加载 (启用=${en}, 忽略亮屏=${bypassLed}, 忽略慢充=${bypassSmart})`);
+    toast(`SVOOC 控温曲线已热加载 (启用=${en}, 放宽满电=${bypassFull}, 忽略亮屏=${bypassLed}, 忽略慢充=${bypassSmart})`);
   }
 }
 
@@ -3663,16 +3741,6 @@ async function chgSaveAndReload() {
     const b64 = chgToBase64(text);
     await chgKsuExec(`sh "${CHG_CTL}" save "${chgCurrentFile}" "${b64}"`);
 
-    const chgSw = $('chgEnableSwitch');
-    const wantInject = chgSw ? !!chgSw.checked : true;
-    let rel = '';
-    if (wantInject) {
-      await chgKsuExec(`sh "${CHG_CTL}" enable`);
-      rel = await chgKsuExec(`sh "${CHG_CTL}" reload`);
-    } else {
-      rel = await chgKsuExec(`sh "${CHG_CTL}" disable`);
-    }
-
     const mtkSw = $('mtkChgDisableSwitch');
     if (mtkSw && !mtkSw.disabled && chgLastStatus && chgLastStatus.mtk_supported) {
       const wantMtkDis = !!mtkSw.checked;
@@ -3688,11 +3756,11 @@ async function chgSaveAndReload() {
         await svoocTuneApplyCore(undefined, true);
       } catch (e) {
         svApplied = false;
-        logOut('探进参数未应用: ' + e.message);
+        logOut('控温参数未应用: ' + e.message);
       }
-      toast(svApplied ? '已部署充电开关、曲线与探进参数' : '充电开关与曲线已部署；探进参数不完整，未应用');
+      toast(svApplied ? '已部署充电曲线与内核控温参数' : '曲线已保存；内核控温参数不完整，未应用');
     } else {
-      toast('已部署充电控制: ' + (rel.trim() || 'OK'));
+      toast('已保存普通充电曲线');
     }
 
     chgIsDirty = false;

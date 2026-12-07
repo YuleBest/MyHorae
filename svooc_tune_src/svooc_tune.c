@@ -34,6 +34,8 @@
 #define CGCL_ROW_SZ   0x14
 #define CGCL_MAX_ROWS 16
 #define MAX_CFG_STEPS 8
+#define MAX_CURVE_PTS 24
+#define VOOCPHY_CV_GUARD_MV 4300
 
 static inline bool kaddr_valid(unsigned long p)
 {
@@ -407,6 +409,122 @@ static int resolve_strategy_get_data(const char *anchor_sym, const char * const 
 }
 
 /* ============================================================================
+ * 动态解析 oplus_voocphy_set_fastchg_current 结构体偏移（零硬编码，fail-closed）
+ * ==========================================================================*/
+struct voocphy_desc {
+	unsigned long fn_addr;
+	int off_max;
+	int off_ap;
+	int off_full;
+	int off_temp;
+	int off_spec;
+	int off_expect;
+};
+
+static struct voocphy_desc g_voocphy = {
+	.off_max = -1, .off_ap = -1, .off_full = -1,
+	.off_temp = -1, .off_spec = -1, .off_expect = -1,
+};
+static bool voocphy_kp_ok;
+
+static bool scan_voocphy_set_fastchg_current(unsigned long fn, struct voocphy_desc *vd)
+{
+	u32 w[120];
+	u32 base_mask = 1u << 0;
+	int i, j;
+
+	if (!rd_u32_checked(fn, &w[0]) || !a64_entry_ok(w[0]))
+		return false;
+
+	for (i = 1; i < 120; i++) {
+		if (!rd_u32_checked(fn + (unsigned long)i * 4, &w[i]))
+			return false;
+	}
+
+	for (i = 0; i < 96; i++) {
+		if ((w[i] & 0xFFE0FFE0u) == 0xAA0003E0u) {
+			u32 rm = (w[i] >> 16) & 0x1Fu;
+			u32 rd = w[i] & 0x1Fu;
+
+			if (rd < 31 && rm < 31 && (base_mask & (1u << rm)))
+				base_mask |= (1u << rd);
+		}
+
+		/* 匹配连续 3 条 ldr wR, [base, #off]（max_curr / ap_curr / full_limit） */
+		if ((w[i] & 0xFFC00000u) == 0xB9400000u &&
+		    (w[i + 1] & 0xFFC00000u) == 0xB9400000u &&
+		    (w[i + 2] & 0xFFC00000u) == 0xB9400000u) {
+			u32 rn0 = (w[i] >> 5) & 0x1Fu;
+			u32 rn1 = (w[i + 1] >> 5) & 0x1Fu;
+			u32 rn2 = (w[i + 2] >> 5) & 0x1Fu;
+			int o0 = (int)(((w[i] >> 10) & 0xFFFu) * 4);
+			int o1 = (int)(((w[i + 1] >> 10) & 0xFFFu) * 4);
+			int o2 = (int)(((w[i + 2] >> 10) & 0xFFFu) * 4);
+			int o_temp = -1, o_expect = -1, o_spec = -1, csel_cnt = 0;
+
+			if (!(base_mask & (1u << rn0)) || rn0 != rn1 || rn0 != rn2)
+				continue;
+			if (o0 < 0x80 || o0 > 0x400 || o1 < 0x80 || o1 > 0x400 ||
+			    o2 < 0x80 || o2 > 0x400 || o0 == o1 || o1 == o2 || o0 == o2)
+				continue;
+
+			for (j = i + 3; j < i + 20 && j < 120; j++) {
+				if ((w[j] & 0xFFE0FC00u) == 0x1A803000u) /* csel wD, wN, wM, lo */
+					csel_cnt++;
+				if (o_temp < 0 && (w[j] & 0xFFC00000u) == 0xB9400000u) {
+					u32 rn = (w[j] >> 5) & 0x1Fu;
+					int off = (int)(((w[j] >> 10) & 0xFFFu) * 4);
+
+					if (rn == rn0 && off >= 0x80 && off <= 0x400 &&
+					    off != o0 && off != o1 && off != o2)
+						o_temp = off;
+				}
+				if (o_expect < 0 && (w[j] & 0xFFC00000u) == 0xB9000000u) {
+					u32 rn = (w[j] >> 5) & 0x1Fu;
+					int off = (int)(((w[j] >> 10) & 0xFFFu) * 4);
+
+					if (rn == rn0 && off >= 0x80 && off <= 0x400 &&
+					    off != o0 && off != o1 && off != o2 && off != o_temp) {
+						o_expect = off;
+						break;
+					}
+				}
+			}
+
+			if (csel_cnt >= 3 && o_temp >= 0 && o_expect >= 0) {
+				int k;
+
+				for (k = j + 1; k < j + 24 && k + 1 < 120; k++) {
+					if ((w[k] & 0xFFC00000u) == 0xB9400000u &&
+					    (w[k + 1] & 0xFF000000u) == 0x34000000u) {
+						u32 rn = (w[k] >> 5) & 0x1Fu;
+						u32 rt = w[k] & 0x1Fu;
+						int off = (int)(((w[k] >> 10) & 0xFFFu) * 4);
+
+						if (rn == rn0 && (w[k + 1] & 0x1Fu) == rt &&
+						    off >= 0x80 && off <= 0x400 &&
+						    off != o0 && off != o1 && off != o2 &&
+						    off != o_temp && off != o_expect) {
+							o_spec = off;
+							break;
+						}
+					}
+				}
+				vd->fn_addr = fn;
+				vd->off_max = o0;
+				vd->off_ap = o1;
+				vd->off_full = o2;
+				vd->off_temp = o_temp;
+				vd->off_expect = o_expect;
+				vd->off_spec = o_spec;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/* ============================================================================
  * 动态安全边界（首次从当前设备生效的策略表提取）
  * ==========================================================================*/
 static void detect_bounds_locked(unsigned long ptr, struct strat_desc *sd, int max_val)
@@ -542,6 +660,34 @@ static bool bypass_smart_chg = true;
 module_param(bypass_smart_chg, bool, 0644);
 MODULE_PARM_DESC(bypass_smart_chg, "ignore BCC_VOTER / SLOW_CHG_VOTER smart/night throttling (default 1)");
 
+static bool bypass_full_limit = true;
+module_param(bypass_full_limit, bool, 0644);
+MODULE_PARM_DESC(bypass_full_limit, "conditionally relax voocphy full_limit when vbat < 4300mV and below redlines (default 1)");
+
+static char cfg_curve[256] = "";
+module_param_string(cfg_curve, cfg_curve, sizeof(cfg_curve), 0644);
+MODULE_PARM_DESC(cfg_curve, "SVOOC curve: temp01:ma[:hyst01],... (empty = legacy cfg_steps)");
+
+static char cfg_puc_curve[256] = "";
+module_param_string(cfg_puc_curve, cfg_puc_curve, sizeof(cfg_puc_curve), 0644);
+MODULE_PARM_DESC(cfg_puc_curve, "PPS/UFCS curve: temp01:ma[:hyst01],... (empty = fallback cfg_curve)");
+
+struct curve_pt {
+	int temp; /* 0.1C */
+	int ma;   /* mA */
+	int hyst; /* 0.1C */
+};
+
+struct curve_tbl {
+	int n_pts;
+	struct curve_pt pts[MAX_CURVE_PTS];
+};
+
+static struct curve_tbl g_svooc_curve;
+static struct curve_tbl g_puc_curve;
+static int vp_cur_idx = -1;
+static int puc_cur_idx = -1;
+
 /* 探进式状态机运行时状态 */
 static int sm_cur_idx = -1;
 static int sm_last_temp;
@@ -556,6 +702,7 @@ static int sm_last_out;
 static int g_puc_seen_max_ma;
 static atomic_t g_cached_soc = ATOMIC_INIT(100);
 static atomic_t g_cached_btemp = ATOMIC_INIT(480);
+static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
 static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
 static atomic_t g_cached_charging = ATOMIC_INIT(0);
 static atomic_t g_psy_valid = ATOMIC_INIT(0);
@@ -584,6 +731,14 @@ static void psy_poll_fn(struct work_struct *work)
 			atomic_set(&g_cached_btemp, val.intval);
 			got_temp = true;
 		}
+		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val) == 0) {
+			int mv = val.intval > 100000 ? (val.intval / 1000) : val.intval;
+
+			if (mv > 5500)
+				mv /= 2;
+			if (mv >= 2500 && mv <= 5000)
+				atomic_set(&g_cached_vbat, mv);
+		}
 		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_STATUS, &val) == 0 &&
 		    val.intval == POWER_SUPPLY_STATUS_CHARGING) {
 			charging = true;
@@ -605,7 +760,7 @@ static void psy_poll_fn(struct work_struct *work)
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
 
 	if (READ_ONCE(enable) && !atomic_read(&g_unloading))
-		schedule_delayed_work(&psy_poll_dw, msecs_to_jiffies(3000));
+		schedule_delayed_work(&psy_poll_dw, msecs_to_jiffies(2000));
 }
 
 static int enable_set(const char *val, const struct kernel_param *kp)
@@ -626,6 +781,7 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		cancel_delayed_work_sync(&psy_poll_dw);
 		atomic_set(&g_psy_valid, 0);
 		atomic_set(&g_cached_charging, 0);
+		atomic_set(&g_cached_vbat, 4500);
 	}
 	return 0;
 }
@@ -681,13 +837,98 @@ static int parse_steps_str(const char *s, struct tune_step *out, int max_n)
 	return n > 0 ? n : -EINVAL;
 }
 
+static int parse_curve_str(const char *s, struct curve_tbl *out)
+{
+	int n = 0;
+	const char *p = s;
+
+	out->n_pts = 0;
+	while (*p == ' ' || *p == ',' || *p == '\n' || *p == '\r')
+		p++;
+	if (!*p)
+		return 0;
+
+	while (*p && n < MAX_CURVE_PTS) {
+		int t = 0, ma = 0, hyst = 4;
+
+		while (*p == ' ' || *p == ',' || *p == '\n' || *p == '\r')
+			p++;
+		if (!*p)
+			break;
+		if (*p < '0' || *p > '9')
+			return -EINVAL;
+		while (*p >= '0' && *p <= '9')
+			t = t * 10 + (*p++ - '0');
+		if (*p != ':')
+			return -EINVAL;
+		p++;
+		if (*p < '0' || *p > '9')
+			return -EINVAL;
+		while (*p >= '0' && *p <= '9')
+			ma = ma * 10 + (*p++ - '0');
+		if (*p == ':') {
+			p++;
+			hyst = 0;
+			if (*p < '0' || *p > '9')
+				return -EINVAL;
+			while (*p >= '0' && *p <= '9')
+				hyst = hyst * 10 + (*p++ - '0');
+		}
+		if (t < 200 || t > 600 || ma < 500 || ma > 12000 || hyst < 0 || hyst > 50)
+			return -EINVAL;
+		if (n > 0 && t <= out->pts[n - 1].temp)
+			return -EINVAL;
+
+		out->pts[n].temp = t;
+		out->pts[n].ma = ma;
+		out->pts[n].hyst = hyst;
+		n++;
+	}
+	out->n_pts = n;
+	return n;
+}
+
+/* 纯粹按曲线节点与自带滞回求值（调用方需持有 tune_lock）
+ * 语义与原厂普通充电曲线完全一致：
+ *   temp < pts[0].temp         -> 保持第 0 档（满速档）
+ *   pts[i].temp <= temp < pts[i+1].temp -> 处于第 i 档
+ *   降温回升：temp <= pts[idx].temp - pts[idx].hyst -> 退回 idx - 1 档
+ */
+static int eval_curve_locked(const struct curve_tbl *ct, int temp, int *idx_io)
+{
+	int idx = *idx_io;
+
+	if (ct->n_pts <= 0)
+		return 0;
+
+	if (idx < 0 || idx >= ct->n_pts) {
+		idx = 0;
+		while (idx + 1 < ct->n_pts && temp >= ct->pts[idx + 1].temp)
+			idx++;
+	} else {
+		while (idx + 1 < ct->n_pts && temp >= ct->pts[idx + 1].temp)
+			idx++;
+		while (idx > 0) {
+			int hyst = ct->pts[idx].hyst > 0 ? ct->pts[idx].hyst : 4;
+
+			if (temp <= ct->pts[idx].temp - hyst)
+				idx--;
+			else
+				break;
+		}
+	}
+	*idx_io = idx;
+	return ct->pts[idx].ma;
+}
+
 /* 预留热加载接口：写 1 原子校验并切换当前配置，复位状态机 */
 static int reload_set(const char *val, const struct kernel_param *kp)
 {
 	int v = 0, ret = kstrtoint(val, 0, &v);
 	struct tune_cfg next;
+	struct curve_tbl next_sv, next_puc;
 	unsigned long flags;
-	int n, i;
+	int n, n_sv, n_puc, i;
 
 	if (ret)
 		return ret;
@@ -697,6 +938,16 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	n = parse_steps_str(cfg_steps, next.steps, MAX_CFG_STEPS);
 	if (n <= 0) {
 		pr_err("svooc_tune: invalid cfg_steps '%s'\n", cfg_steps);
+		return -EINVAL;
+	}
+	n_sv = parse_curve_str(cfg_curve, &next_sv);
+	if (n_sv < 0) {
+		pr_err("svooc_tune: invalid cfg_curve '%s'\n", cfg_curve);
+		return -EINVAL;
+	}
+	n_puc = parse_curve_str(cfg_puc_curve, &next_puc);
+	if (n_puc < 0) {
+		pr_err("svooc_tune: invalid cfg_puc_curve '%s'\n", cfg_puc_curve);
 		return -EINVAL;
 	}
 	next.n_steps = n;
@@ -715,7 +966,11 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 						    g_cgcl.bounds.max_level);
 	}
 	g_active_cfg = next;
+	g_svooc_curve = next_sv;
+	g_puc_curve = next_puc;
 	sm_cur_idx = -1;
+	vp_cur_idx = -1;
+	puc_cur_idx = -1;
 	sm_soc_latched = false;
 	sm_hold_start_ns = 0;
 	sm_slope_ts_ns = 0;
@@ -724,15 +979,28 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	sm_last_temp_ts_ns = 0;
 	tune_unlock(flags);
 
-	pr_info("svooc_tune: hot-reloaded (%d steps, hold=%ds, safe_max=%d, batt_max=%d, stop_soc=%d)\n",
-		next.n_steps, next.probe_hold_s, next.max_safe_temp,
-		next.batt_max_temp, next.stop_soc);
+	pr_info("svooc_tune: hot-reloaded (%d steps, sv_curve=%d, puc_curve=%d, safe_max=%d, batt_max=%d, stop_soc=%d, full=%d)\n",
+		next.n_steps, next_sv.n_pts, next_puc.n_pts,
+		next.max_safe_temp, next.batt_max_temp, next.stop_soc,
+		READ_ONCE(bypass_full_limit) ? 1 : 0);
 	return 0;
 }
 
 static const struct kernel_param_ops reload_ops = { .set = reload_set };
 module_param_cb(reload, &reload_ops, NULL, 0200);
 MODULE_PARM_DESC(reload, "write 1 to atomically hot-reload config parameters");
+
+static int vp_ok_get(char *buf, const struct kernel_param *kp)
+{
+	int n = int_str(buf, voocphy_kp_ok ? 1 : 0);
+
+	buf[n++] = '\n';
+	return n;
+}
+
+static const struct kernel_param_ops vp_ok_ops = { .get = vp_ok_get };
+module_param_cb(vp_ok, &vp_ok_ops, NULL, 0444);
+MODULE_PARM_DESC(vp_ok, "read: 1 if oplus_voocphy_set_fastchg_current kprobe is active");
 
 static int status_get(char *buf, const struct kernel_param *kp)
 {
@@ -744,17 +1012,17 @@ static int status_get(char *buf, const struct kernel_param *kp)
 	{
 		const struct cgcl_bounds *b = g_cgcl.bounds.ready ? &g_cgcl.bounds : &g_puc.bounds;
 
-		ready = b->ready ? 1 : 0;
+		ready = (b->ready || (voocphy_kp_ok && g_svooc_curve.n_pts > 0)) ? 1 : 0;
 		min_l = b->min_level;
 		max_l = b->max_level;
 		smax = b->safe_temp_max;
 	}
-	idx = sm_cur_idx;
+	idx = (voocphy_kp_ok && g_svooc_curve.n_pts > 0) ? vp_cur_idx : sm_cur_idx;
 	ltemp = sm_last_temp;
 	lout = sm_last_out;
 	tune_unlock(flags);
 
-	n += int_str(buf + n, (kp_ok || puc_kp_ok) ? 1 : 0);
+	n += int_str(buf + n, (kp_ok || puc_kp_ok || voocphy_kp_ok) ? 1 : 0);
 	buf[n++] = ' ';
 	n += int_str(buf + n, ready);
 	buf[n++] = ' ';
@@ -964,6 +1232,8 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 
 static int cgcl_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
+	if (voocphy_kp_ok && READ_ONCE(g_svooc_curve.n_pts) > 0)
+		return 0;
 	return strategy_ret_common((struct cgcl_ctx *)ri->data, regs, &g_cgcl, false);
 }
 
@@ -1020,6 +1290,23 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		tune_unlock(flags);
 		return 0;
 	}
+	if (g_puc_curve.n_pts > 0 || g_svooc_curve.n_pts > 0) {
+		const struct curve_tbl *ct = g_puc_curve.n_pts > 0 ? &g_puc_curve : &g_svooc_curve;
+
+		target_ma = eval_curve_locked(ct, temp, &puc_cur_idx);
+		max_ma = g_puc_seen_max_ma > 3000 ? g_puc_seen_max_ma : 5000;
+		if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level > 100 &&
+		    max_ma > g_cgcl.bounds.max_level)
+			max_ma = g_cgcl.bounds.max_level;
+		target_ma = clamp(target_ma, 500, max_ma);
+		tune_unlock(flags);
+		if (target_ma > 0 && target_ma != cur_ma) {
+			WRITE_ONCE(*(s32 *)ctx->out_ptr, target_ma);
+			atomic_inc(&stat_overrides);
+		}
+		return 0;
+	}
+
 	lvl = g_active_cfg.steps[g_active_cfg.n_steps - 1].level;
 	for (i = 0; i < g_active_cfg.n_steps; i++) {
 		if (temp <= g_active_cfg.steps[i].temp_max) {
@@ -1056,6 +1343,99 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	}
 	return 0;
 }
+
+/* ============================================================================
+ * kprobe 拦截 oplus_voocphy_set_fastchg_current(chip)
+ * 直接按用户自定义温度->电流曲线控流，并在低电压/安全温度下条件放宽 full_limit
+ * ==========================================================================*/
+static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	unsigned long chip = (unsigned long)regs->regs[0];
+	unsigned long flags;
+	u64 now_ns;
+	int soc, btemp, vbat, stemp, target_ma, target_100;
+	u32 temp_curr = 0, spec_curr = 0, ap_curr = 0, full_lim = 0;
+
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
+		return 0;
+	if (!kaddr_valid(chip) || (chip & 7))
+		return 0;
+
+	soc = atomic_read(&g_cached_soc);
+	btemp = atomic_read(&g_cached_btemp);
+	vbat = atomic_read(&g_cached_vbat);
+	stemp = atomic_read(&g_cached_shell_temp);
+	if (stemp <= 0 || stemp > 750)
+		stemp = btemp;
+
+	now_ns = ktime_get_boottime_ns();
+
+	tune_lock(&flags);
+	if (g_svooc_curve.n_pts <= 0) {
+		tune_unlock(flags);
+		return 0;
+	}
+	if (g_active_cfg.stop_soc < 100) {
+		if (soc >= g_active_cfg.stop_soc) {
+			WRITE_ONCE(sm_soc_latched, true);
+			vp_cur_idx = -1;
+			tune_unlock(flags);
+			return 0;
+		}
+		if (sm_soc_latched && soc > g_active_cfg.stop_soc - 3) {
+			vp_cur_idx = -1;
+			tune_unlock(flags);
+			return 0;
+		}
+		WRITE_ONCE(sm_soc_latched, false);
+	}
+
+	sm_last_temp = stemp;
+	sm_last_temp_ts_ns = now_ns;
+
+	if (stemp < -400 || stemp > 750 ||
+	    stemp >= g_active_cfg.max_safe_temp ||
+	    btemp >= g_active_cfg.batt_max_temp) {
+		vp_cur_idx = -1;
+		tune_unlock(flags);
+		return 0;
+	}
+
+	target_ma = eval_curve_locked(&g_svooc_curve, stemp, &vp_cur_idx);
+	target_100 = clamp((target_ma + 50) / 100, 5, 120);
+	sm_last_out = target_100;
+	tune_unlock(flags);
+
+	atomic_inc(&stat_calls);
+
+	/* 严守原厂硬件规格上限：绝不超过 temp_curr 与 batt_spec_curr */
+	if (rd_u32_checked(chip + (unsigned long)g_voocphy.off_temp, &temp_curr) &&
+	    temp_curr > 0 && target_100 > (int)temp_curr)
+		target_100 = (int)temp_curr;
+	if (g_voocphy.off_spec >= 0 &&
+	    rd_u32_checked(chip + (unsigned long)g_voocphy.off_spec, &spec_curr) &&
+	    spec_curr > 0 && target_100 > (int)spec_curr)
+		target_100 = (int)spec_curr;
+
+	WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_max), (u32)target_100);
+	if (rd_u32_checked(chip + (unsigned long)g_voocphy.off_ap, &ap_curr) &&
+	    ap_curr < (u32)target_100)
+		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
+
+	/* 条件放宽 full_limit：仅限低电压非恒压段（vbat < 4.30V），恒压满充段 100% 放行原厂 */
+	if (READ_ONCE(bypass_full_limit) && vbat > 2500 && vbat < VOOCPHY_CV_GUARD_MV &&
+	    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
+	    full_lim > 0 && full_lim < (u32)target_100) {
+		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_full), (u32)target_100);
+	}
+
+	atomic_inc(&stat_overrides);
+	return 0;
+}
+
+static struct kprobe voocphy_kp = {
+	.pre_handler = voocphy_pre,
+};
 
 static struct kretprobe cgcl_krp = {
 	.handler = cgcl_ret,
@@ -1376,6 +1756,31 @@ static bool register_vote_kprobe(void)
 	return false;
 }
 
+static bool register_voocphy_kprobe(void)
+{
+	static const char * const cands[] = {
+		"oplus_chg_v2:oplus_voocphy_set_fastchg_current",
+		"oplus_chg:oplus_voocphy_set_fastchg_current",
+		"oplus_voocphy_set_fastchg_current",
+	};
+	unsigned long fn;
+
+	fn = lookup_sym_addr(cands, ARRAY_SIZE(cands));
+	if (!fn)
+		return false;
+	if (!scan_voocphy_set_fastchg_current(fn, &g_voocphy))
+		return false;
+	voocphy_kp.symbol_name = NULL;
+	voocphy_kp.addr = (kprobe_opcode_t *)fn;
+	voocphy_kp.flags = 0;
+	if (register_kprobe(&voocphy_kp) != 0)
+		return false;
+	pr_info("svooc_tune: voocphy_set_fastchg_current=%px (max=%#x ap=%#x full=%#x temp=%#x spec=%#x expect=%#x)\n",
+		(void *)fn, g_voocphy.off_max, g_voocphy.off_ap, g_voocphy.off_full,
+		g_voocphy.off_temp, g_voocphy.off_spec, g_voocphy.off_expect);
+	return true;
+}
+
 static int __init svooc_tune_init(void)
 {
 	static const char * const cgcl_syms[] = {
@@ -1417,6 +1822,8 @@ static int __init svooc_tune_init(void)
 			puc_kp_ok = true;
 	}
 
+	if (register_voocphy_kprobe())
+		voocphy_kp_ok = true;
 	if (register_kretprobe(&tz_krp) == 0)
 		tz_kp_ok = true;
 	if (register_vote_kprobe())
@@ -1424,7 +1831,7 @@ static int __init svooc_tune_init(void)
 	if (register_shell_kretprobe())
 		shell_kp_ok = true;
 
-	if (!kp_ok && !puc_kp_ok && !vote_kp_ok && !shell_kp_ok) {
+	if (!kp_ok && !puc_kp_ok && !voocphy_kp_ok && !vote_kp_ok && !shell_kp_ok) {
 		if (tz_kp_ok) {
 			unregister_kretprobe(&tz_krp);
 			tz_kp_ok = false;
@@ -1435,10 +1842,12 @@ static int __init svooc_tune_init(void)
 
 	if (READ_ONCE(enable))
 		psy_poll_fn(NULL);
-	pr_info("svooc_tune: ready (enable=%d, ap_max=%d, cgcl=%d, puc=%d, vote=%d, shell=%d, led=%d, smart=%d)\n",
+	pr_info("svooc_tune: ready (enable=%d, ap_max=%d, cgcl=%d, puc=%d, voocphy=%d, vote=%d, shell=%d, led=%d, smart=%d, full=%d)\n",
 		enable ? 1 : 0, READ_ONCE(ap_max_temp),
-		kp_ok ? 1 : 0, puc_kp_ok ? 1 : 0, vote_kp_ok ? 1 : 0, shell_kp_ok ? 1 : 0,
-		bypass_led_on ? 1 : 0, bypass_smart_chg ? 1 : 0);
+		kp_ok ? 1 : 0, puc_kp_ok ? 1 : 0, voocphy_kp_ok ? 1 : 0,
+		vote_kp_ok ? 1 : 0, shell_kp_ok ? 1 : 0,
+		bypass_led_on ? 1 : 0, bypass_smart_chg ? 1 : 0,
+		bypass_full_limit ? 1 : 0);
 	return 0;
 }
 
@@ -1447,6 +1856,10 @@ static void __exit svooc_tune_exit(void)
 	atomic_set(&g_unloading, 1);
 	WRITE_ONCE(enable, false);
 	cancel_delayed_work_sync(&psy_poll_dw);
+	if (voocphy_kp_ok) {
+		unregister_kprobe(&voocphy_kp);
+		voocphy_kp_ok = false;
+	}
 	if (shell_kp_ok) {
 		unregister_kretprobe(&shell_krp);
 		shell_kp_ok = false;

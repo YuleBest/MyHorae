@@ -62,44 +62,25 @@ if [ -f "$CUSTOM_HORAE" ]; then
     dumpsys horae config >/dev/null 2>&1
 fi
 
-# 补齐充电温控表（新建时登记 ownership.list）并在后台等待充电 HAL 启动后执行单进程 ptrace 注入
-mkdir -p "$CUSTOM_DIR" 2>/dev/null
-touch "$OWN_LIST" 2>/dev/null
-for _chg_name in charging_thermal_config_default.txt charging_hyper_mode_config.txt; do
-    if [ ! -f "$CUSTOM_DIR/$_chg_name" ]; then
-        _chg_src=""
-        if [ -f "/odm/firmware/fastchg/$_chg_name" ]; then
-            _chg_src="/odm/firmware/fastchg/$_chg_name"
-        else
-            for f in /odm/firmware/fastchg/*/"$_chg_name"; do
-                if [ -f "$f" ]; then
-                    _chg_src="$f"
-                    break
-                fi
-            done
-        fi
-        if [ -n "$_chg_src" ]; then
-            cp -f "$_chg_src" "$CUSTOM_DIR/$_chg_name"
-            chmod 0644 "$CUSTOM_DIR/$_chg_name"
-            chcon u:object_r:oplus_lib_file:s0 "$CUSTOM_DIR/$_chg_name" 2>/dev/null
-            grep -qxF "$CUSTOM_DIR/$_chg_name" "$OWN_LIST" 2>/dev/null || echo "$CUSTOM_DIR/$_chg_name" >> "$OWN_LIST"
-        fi
-    fi
-done
-
-if [ -x "$INJECT" ] && [ -f "$HOOK_SO" ] && [ ! -f /data/adb/horae_policy/chg_disabled ]; then
-    (
-        i=0
-        while [ $i -lt 60 ]; do
-            PID=$(pgrep -f "vendor\.oplus\.hardware\.charger.*service" 2>/dev/null | head -n 1)
-            if [ -n "$PID" ]; then
-                "$INJECT" "$HOOK_SO" >/dev/null 2>&1
+# 初始化普通充电曲线到持久化目录 /data/adb/horae_policy/curves/（不污染 /data/oplus_lib/）
+CURVE_DIR="/data/adb/horae_policy/curves"
+mkdir -p "$CURVE_DIR" 2>/dev/null
+if [ ! -f "$CURVE_DIR/charging_thermal_config_default.txt" ]; then
+    _chg_src=""
+    if [ -f "/odm/firmware/fastchg/charging_thermal_config_default.txt" ]; then
+        _chg_src="/odm/firmware/fastchg/charging_thermal_config_default.txt"
+    else
+        for f in /odm/firmware/fastchg/*/charging_thermal_config_default.txt; do
+            if [ -f "$f" ]; then
+                _chg_src="$f"
                 break
             fi
-            sleep 0.5
-            i=$((i + 1))
         done
-    ) &
+    fi
+    if [ -n "$_chg_src" ]; then
+        cp -f "$_chg_src" "$CURVE_DIR/charging_thermal_config_default.txt"
+        chmod 0644 "$CURVE_DIR/charging_thermal_config_default.txt"
+    fi
 fi
 
 # 若用户已开启「关闭 MTK charger-cooler」，开机自动注入 thermal_core 并热重载

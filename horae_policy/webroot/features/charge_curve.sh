@@ -25,12 +25,12 @@ find_odm_file() {
 
 ensure_copied() {
     NAME="$1"
+    mkdir -p "$CUSTOM_DIR" 2>/dev/null
     if [ ! -f "$CUSTOM_DIR/$NAME" ]; then
         ODM_FILE=$(find_odm_file "$NAME")
         if [ -n "$ODM_FILE" ] && [ -f "$ODM_FILE" ]; then
             cp -f "$ODM_FILE" "$CUSTOM_DIR/$NAME"
             chmod 0644 "$CUSTOM_DIR/$NAME"
-            chcon u:object_r:oplus_lib_file:s0 "$CUSTOM_DIR/$NAME" 2>/dev/null
         fi
     fi
 }
@@ -78,22 +78,22 @@ cmd_save() {
     B64="$3"
     sanitize_name "$NAME" || { echo "ERR: invalid filename"; exit 1; }
     [ -n "$B64" ] || { echo "ERR: empty payload"; exit 1; }
+    mkdir -p "$CUSTOM_DIR" 2>/dev/null
     TMP="$CUSTOM_DIR/.${NAME}.tmp"
     printf '%s' "$B64" | base64 -d > "$TMP" || { rm -f "$TMP"; echo "ERR: base64 decode failed"; exit 1; }
     mv "$TMP" "$CUSTOM_DIR/$NAME"
     chmod 0644 "$CUSTOM_DIR/$NAME"
-    chcon u:object_r:oplus_lib_file:s0 "$CUSTOM_DIR/$NAME" 2>/dev/null
     echo "OK: saved $CUSTOM_DIR/$NAME"
 }
 
 cmd_restore() {
     NAME="$2"
     sanitize_name "$NAME" || { echo "ERR: invalid filename"; exit 1; }
+    mkdir -p "$CUSTOM_DIR" 2>/dev/null
     ODM_FILE=$(find_odm_file "$NAME")
     if [ -n "$ODM_FILE" ] && [ -f "$ODM_FILE" ]; then
         cp -f "$ODM_FILE" "$CUSTOM_DIR/$NAME"
         chmod 0644 "$CUSTOM_DIR/$NAME"
-        chcon u:object_r:oplus_lib_file:s0 "$CUSTOM_DIR/$NAME" 2>/dev/null
         echo "OK: restored $CUSTOM_DIR/$NAME from $ODM_FILE"
     else
         rm -f "$CUSTOM_DIR/$NAME"
