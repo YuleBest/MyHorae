@@ -235,10 +235,11 @@ static bool scan_strategy_get_data(unsigned long fn, struct strat_desc *sd, bool
 		     w[i] == 0xF100003Fu))                  /* cmp x1, #0 */
 			uses_x1 = true;
 
-		if ((w[i] & 0xFFFFFFE0u) == 0xAA0003E0u) {
+		if ((w[i] & 0xFFE0FFE0u) == 0xAA0003E0u) {
+			u32 rm = (w[i] >> 16) & 0x1Fu;
 			u32 rd = w[i] & 0x1Fu;
 
-			if (rd < 31)
+			if (rd < 31 && rm < 31 && (base_mask & (1u << rm)))
 				base_mask |= (1u << rd);
 		}
 		if ((w[i] & 0xFF800000u) == 0x52800000u &&

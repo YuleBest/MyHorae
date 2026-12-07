@@ -1,3 +1,7 @@
+## v3.3.1
+
+- **修复 6.12 机型 `cgcl=0` 问题（如 PLK110 一加 15）**：`svooc_tune.c` 的 `scan_strategy_get_data()` 升级为支持多跳寄存器传递追踪（`mov xD, xM`），完整识别 6.12 Clang 生成的 `mov x20, x0` → `mov x8, x20` 两跳指令形态，准确提取 `rows_off` / `cur_lvl_off` / `last_temp_off`，使 `cgcl_strategy_get_data` 挂钩在 6.12 内核上正常生效（`cgcl=1`）
+
 ## v3.3
 
 - **背景默认同步系统桌面壁纸**：WebUI 首次打开自动同步手机桌面壁纸（支持标准静态壁纸与 ColorOS 动效/玻璃壁纸快照 `wallpaper_screenshot.png`），自动提取莫奈主色，通过 stamp 缓存零 Base64 直出，并在设置页提供「同步桌面 / 选图 / 清除」切换
