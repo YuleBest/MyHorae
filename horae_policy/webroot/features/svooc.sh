@@ -121,6 +121,7 @@ load_svooc_conf() {
             MAX_SLOPE)     case "$_v" in ""|*[!0-9]*) ;; *) MAX_SLOPE="$_v" ;; esac ;;
             MAX_SAFE_TEMP) case "$_v" in ""|*[!0-9]*) ;; *) MAX_SAFE_TEMP="$_v" ;; esac ;;
             BATT_MAX_TEMP) case "$_v" in ""|*[!0-9]*) ;; *) BATT_MAX_TEMP="$_v" ;; esac ;;
+            COOL_HYST)     case "$_v" in ""|*[!0-9]*) ;; *) COOL_HYST="$_v" ;; esac ;;
             STOP_SOC)      case "$_v" in ""|*[!0-9]*) ;; *) STOP_SOC="$_v" ;; esac ;;
             AP_MAX_TEMP)   case "$_v" in ""|*[!0-9]*) ;; *) AP_MAX_TEMP="$_v" ;; esac ;;
         esac
@@ -191,6 +192,7 @@ cmd_svooc_tune_reload() {
     MAX_SLOPE=15
     MAX_SAFE_TEMP=440
     BATT_MAX_TEMP=445
+    COOL_HYST=30
     STOP_SOC=80
     AP_MAX_TEMP=620
     BYPASS_LED=0
@@ -207,6 +209,7 @@ HYST_TEMP=4
 MAX_SLOPE=15
 MAX_SAFE_TEMP=440
 BATT_MAX_TEMP=445
+COOL_HYST=30
 STOP_SOC=80
 AP_MAX_TEMP=620
 BYPASS_LED=0
@@ -235,6 +238,7 @@ EOF
     printf '%s\n' "$MAX_SLOPE" > "$SVOOC_PARAM/max_slope" || exit 1
     printf '%s\n' "$MAX_SAFE_TEMP" > "$SVOOC_PARAM/max_safe_temp" || exit 1
     printf '%s\n' "$BATT_MAX_TEMP" > "$SVOOC_PARAM/batt_max_temp" || exit 1
+    [ -w "$SVOOC_PARAM/cool_hyst" ] && printf '%s\n' "${COOL_HYST:-30}" > "$SVOOC_PARAM/cool_hyst" 2>/dev/null || true
     printf '%s\n' "$STOP_SOC" > "$SVOOC_PARAM/stop_soc" || exit 1
     [ -w "$SVOOC_PARAM/ap_max_temp" ] && printf '%s\n' "${AP_MAX_TEMP:-620}" > "$SVOOC_PARAM/ap_max_temp" 2>/dev/null || true
     [ -w "$SVOOC_PARAM/bypass_led_on" ] && printf '%s\n' "${BYPASS_LED:-0}" > "$SVOOC_PARAM/bypass_led_on" 2>/dev/null || true
@@ -242,7 +246,7 @@ EOF
     [ -w "$SVOOC_PARAM/bypass_full_limit" ] && printf '%s\n' "${BYPASS_FULL:-1}" > "$SVOOC_PARAM/bypass_full_limit" 2>/dev/null || true
     printf '1\n' > "$SVOOC_PARAM/reload" || { echo "ERR: kernel reload rejected"; exit 1; }
     printf '%s\n' "$ENABLE" > "$SVOOC_PARAM/enable" || exit 1
-    echo "OK: svooc_tune reloaded (enable=$ENABLE stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-620} led=${BYPASS_LED:-0} smart=${BYPASS_SMART:-1} full=${BYPASS_FULL:-1})"
+    echo "OK: svooc_tune reloaded (enable=$ENABLE cool=${COOL_HYST:-30} stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-620} led=${BYPASS_LED:-0} smart=${BYPASS_SMART:-1} full=${BYPASS_FULL:-1})"
 }
 
 cmd_svooc_tune_apply() {
@@ -258,16 +262,18 @@ cmd_svooc_tune_apply() {
     _LED="${11:-0}"
     _SMART="${12:-1}"
     _FULL="${13:-1}"
+    _COOL="${14:-30}"
     echo "$_EN" | grep -qE '^[01]$' || { echo "ERR: invalid enable"; exit 1; }
     echo "$_LED" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_led"; exit 1; }
     echo "$_SMART" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_smart"; exit 1; }
     echo "$_FULL" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_full"; exit 1; }
     echo "$_STEPS" | grep -qE '^[0-9:,]+$' || { echo "ERR: invalid steps format"; exit 1; }
-    for _n in "$_HOLD" "$_HYST" "$_SLOPE" "$_SAFE" "$_BTEMP" "$_SOC" "$_AP"; do
+    for _n in "$_HOLD" "$_HYST" "$_SLOPE" "$_SAFE" "$_BTEMP" "$_SOC" "$_AP" "$_COOL"; do
         echo "$_n" | grep -qE '^[0-9]+$' || { echo "ERR: non-numeric param"; exit 1; }
     done
     [ "$_SAFE" -ge 350 ] && [ "$_SAFE" -le 500 ] || { echo "ERR: max_safe_temp out of range (350..500)"; exit 1; }
     [ "$_BTEMP" -ge 350 ] && [ "$_BTEMP" -le 550 ] || { echo "ERR: batt_max_temp out of range (350..550)"; exit 1; }
+    [ "$_COOL" -ge 0 ] && [ "$_COOL" -le 100 ] || { echo "ERR: cool_hyst out of range (0..100)"; exit 1; }
     [ "$_SOC" -ge 1 ] && [ "$_SOC" -le 100 ] || { echo "ERR: stop_soc out of range (1..100)"; exit 1; }
     if [ "$_AP" -ne 0 ]; then
         [ "$_AP" -ge 400 ] && [ "$_AP" -le 850 ] || { echo "ERR: ap_max_temp out of range (0 or 400..850)"; exit 1; }
@@ -281,6 +287,7 @@ HYST_TEMP=$_HYST
 MAX_SLOPE=$_SLOPE
 MAX_SAFE_TEMP=$_SAFE
 BATT_MAX_TEMP=$_BTEMP
+COOL_HYST=$_COOL
 STOP_SOC=$_SOC
 AP_MAX_TEMP=$_AP
 BYPASS_LED=$_LED

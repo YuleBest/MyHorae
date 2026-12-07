@@ -2513,6 +2513,11 @@ async function chgRefreshStatus() {
           $('svBattTempInput').value = v;
           if ($('svBattTempSlider')) $('svBattTempSlider').value = v;
         }
+        if ($('svCoolHystInput') && s.sv_cool !== undefined) {
+          const v = svDeciToStr(s.sv_cool);
+          $('svCoolHystInput').value = v;
+          if ($('svCoolHystSlider')) $('svCoolHystSlider').value = v;
+        }
         if ($('svStopSocInput') && s.sv_soc !== undefined) {
           $('svStopSocInput').value = s.sv_soc;
           if ($('svStopSocSlider') && Number(s.sv_soc) >= 50) $('svStopSocSlider').value = s.sv_soc;
@@ -3506,6 +3511,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   const slope = svReadDeci('svSlopeInput');
   const safeT = svReadDeci('svSafeTempInput');
   const battT = svReadDeci('svBattTempInput');
+  const coolHyst = $('svCoolHystInput') ? svReadDeci('svCoolHystInput') : 30;
   const stopSoc = parseInt($('svStopSocInput')?.value, 10);
   const apMax = svReadDeci('svApMaxInput');
   const bypassLed = $('svBypassLedSwitch')?.checked ? 1 : 0;
@@ -3515,7 +3521,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   if (!/^[0-9:,]+$/.test(steps)) {
     throw new Error('阶梯格式错误（壳温单位 0.1°C），示例: 405:22,415:18,425:15,435:12');
   }
-  if ([hold, hyst, slope, safeT, battT, stopSoc, apMax].some(v => isNaN(v))) {
+  if ([hold, hyst, slope, safeT, battT, coolHyst, stopSoc, apMax].some(v => isNaN(v))) {
     throw new Error('请填写完整的安全截止参数');
   }
   // 与内核 clamp 边界保持一致，超界直接拦下而不是让它静默截断后与 UI 显示不一致
@@ -3524,6 +3530,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   if (slope < 1 || slope > 100) svRangeErrs.push(`前瞻最大温升需在 0.1~10.0°C/分 (当前 ${svDeciToStr(slope)})`);
   if (safeT < 350 || safeT > 500) svRangeErrs.push(`壳温退回红线需在 35.0~50.0°C (当前 ${svDeciToStr(safeT)})`);
   if (battT < 380 || battT > 520) svRangeErrs.push(`电芯退回红线需在 38.0~52.0°C (当前 ${svDeciToStr(battT)})`);
+  if (coolHyst < 0 || coolHyst > 100) svRangeErrs.push(`过温冷却回差需在 0.0~10.0°C (当前 ${svDeciToStr(coolHyst)})`);
   if (hold < 2 || hold > 120) svRangeErrs.push(`升档稳态等待需在 2~120 秒 (当前 ${hold})`);
   if (stopSoc < 1 || stopSoc > 100) svRangeErrs.push(`高电量退回需在 1~100% (当前 ${stopSoc})`);
   if (apMax !== 0 && (apMax < 450 || apMax > 750)) svRangeErrs.push(`主板温区放行上限需为 0(关闭) 或 45.0~75.0°C (当前 ${svDeciToStr(apMax)})`);
@@ -3531,7 +3538,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
     throw new Error(svRangeErrs.join('；'));
   }
   const out = await chgKsuExec(
-    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull}`
+    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull} ${coolHyst}`
   );
   _svTuneUserEditing = false;
   if (out && out.includes('ERR:')) {

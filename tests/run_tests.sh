@@ -71,7 +71,7 @@ fi
 # ------------------------------------------------------------
 PWN_MARKER="$TMP_DIR/pwned"
 CONF_TEST="$TMP_DIR/svooc_tune.conf"
-printf 'ENABLE=1\r\nCFG_STEPS="405:22,415:18"\r\nPROBE_HOLD_S=15\nMAX_SAFE_TEMP=450\nBYPASS_LED=1\nSTOP_SOC=85\n# comment\nEVIL=$(touch %s)\nENABLE=1; touch %s\nMAX_SLOPE=not_a_number\nUNKNOWN_KEY=999\n' \
+printf 'ENABLE=1\r\nCFG_STEPS="405:22,415:18"\r\nPROBE_HOLD_S=15\nMAX_SAFE_TEMP=450\nCOOL_HYST=35\nBYPASS_LED=1\nSTOP_SOC=85\n# comment\nEVIL=$(touch %s)\nENABLE=1; touch %s\nMAX_SLOPE=not_a_number\nUNKNOWN_KEY=999\n' \
     "$PWN_MARKER" "$PWN_MARKER" > "$CONF_TEST"
 
 T3_OUT=$(
@@ -81,17 +81,18 @@ T3_OUT=$(
     PROBE_HOLD_S=12
     MAX_SLOPE=15
     MAX_SAFE_TEMP=445
+    COOL_HYST=30
     BYPASS_LED=0
     STOP_SOC=80
     . "$MOD_DIR/webroot/features/svooc.sh"
     load_svooc_conf
-    printf 'EN=%s|STEPS=%s|HOLD=%s|SLOPE=%s|SAFE=%s|LED=%s|SOC=%s' \
-        "$ENABLE" "$CFG_STEPS" "$PROBE_HOLD_S" "$MAX_SLOPE" "$MAX_SAFE_TEMP" "$BYPASS_LED" "$STOP_SOC"
+    printf 'EN=%s|STEPS=%s|HOLD=%s|SLOPE=%s|SAFE=%s|COOL=%s|LED=%s|SOC=%s' \
+        "$ENABLE" "$CFG_STEPS" "$PROBE_HOLD_S" "$MAX_SLOPE" "$MAX_SAFE_TEMP" "$COOL_HYST" "$BYPASS_LED" "$STOP_SOC"
 )
 
 if [ -e "$PWN_MARKER" ]; then
     fail "T3 load_svooc_conf command injection executed!"
-elif [ "$T3_OUT" = "EN=1|STEPS=405:22,415:18|HOLD=15|SLOPE=15|SAFE=450|LED=1|SOC=85" ]; then
+elif [ "$T3_OUT" = "EN=1|STEPS=405:22,415:18|HOLD=15|SLOPE=15|SAFE=450|COOL=35|LED=1|SOC=85" ]; then
     pass "T3 load_svooc_conf allowlist parser (CRLF, quotes, injection-safe, rejects malformed)"
 else
     fail "T3 load_svooc_conf unexpected output: $T3_OUT"

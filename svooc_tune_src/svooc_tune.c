@@ -596,6 +596,7 @@ struct tune_cfg {
 	int max_slope;      /* 升档允许的最大温升速率 (0.1°C/min) */
 	int max_safe_temp;  /* 超过该目标壳温/温度自动退回原厂 (0.1°C) */
 	int batt_max_temp;  /* 真实电池温度兜底红线 (0.1°C) */
+	int cool_hyst;      /* 触顶后冷却回差：降温该幅度后才恢复接管 (0.1°C, 0=关闭) */
 	int stop_soc;       /* 高电量退出接管阈值 (%, 100=不按电量退出) */
 };
 
@@ -612,6 +613,7 @@ static struct tune_cfg g_active_cfg = {
 	.max_slope = 15,
 	.max_safe_temp = 445,
 	.batt_max_temp = 480,
+	.cool_hyst = 30,
 	.stop_soc = 80,
 };
 
@@ -648,6 +650,10 @@ MODULE_PARM_DESC(max_safe_temp, "fallback to stock when target temp >= max_safe_
 static int batt_max_temp = 480;
 module_param(batt_max_temp, int, 0644);
 MODULE_PARM_DESC(batt_max_temp, "fallback to stock when real batt_temp >= batt_max_temp (0.1C)");
+
+static int cool_hyst = 30;
+module_param(cool_hyst, int, 0644);
+MODULE_PARM_DESC(cool_hyst, "cooldown hysteresis in 0.1C after hitting max_safe_temp/batt_max_temp (default 30 = 3.0C, 0 = off)");
 
 static int stop_soc = 80;
 module_param(stop_soc, int, 0644);
@@ -713,11 +719,39 @@ static atomic64_t g_vbat_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
 static atomic_t g_cached_charging = ATOMIC_INIT(0);
 static atomic_t g_psy_valid = ATOMIC_INIT(0);
+static atomic_t sm_stemp_latched = ATOMIC_INIT(0);
+static atomic_t sm_btemp_latched = ATOMIC_INIT(0);
 static atomic_t stat_calls = ATOMIC_INIT(0);
 static atomic_t stat_overrides = ATOMIC_INIT(0);
 
 static struct delayed_work psy_poll_dw;
 static atomic_t g_unloading = ATOMIC_INIT(0);
+
+/* 过温冷却回差锁存：撞顶后退回原厂，降温 cool_hyst 后自动恢复接管 */
+static bool temp_cooldown_active(int stemp, int btemp)
+{
+	int cool = READ_ONCE(g_active_cfg.cool_hyst);
+	int smax = READ_ONCE(g_active_cfg.max_safe_temp);
+	int bmax = READ_ONCE(g_active_cfg.batt_max_temp);
+
+	if (stemp > -400 && stemp <= 750) {
+		if (stemp >= smax) {
+			atomic_set(&sm_stemp_latched, 1);
+		} else if (atomic_read(&sm_stemp_latched)) {
+			if (cool <= 0 || stemp <= smax - cool)
+				atomic_set(&sm_stemp_latched, 0);
+		}
+	}
+	if (btemp > -400 && btemp <= 750) {
+		if (btemp >= bmax) {
+			atomic_set(&sm_btemp_latched, 1);
+		} else if (atomic_read(&sm_btemp_latched)) {
+			if (cool <= 0 || btemp <= bmax - cool)
+				atomic_set(&sm_btemp_latched, 0);
+		}
+	}
+	return atomic_read(&sm_stemp_latched) || atomic_read(&sm_btemp_latched);
+}
 
 static void psy_poll_fn(struct work_struct *work)
 {
@@ -774,6 +808,15 @@ static void psy_poll_fn(struct work_struct *work)
 
 	atomic_set(&g_cached_charging, charging ? 1 : 0);
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
+
+	if (got_temp) {
+		int st = atomic_read(&g_cached_shell_temp);
+		int bt = atomic_read(&g_cached_btemp);
+
+		if (st <= 0 || st > 750)
+			st = bt;
+		temp_cooldown_active(st, bt);
+	}
 
 	if (READ_ONCE(enable) && !atomic_read(&g_unloading))
 		schedule_delayed_work(&psy_poll_dw, msecs_to_jiffies(2000));
@@ -973,6 +1016,7 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	next.max_slope = clamp(READ_ONCE(max_slope), 1, 100);
 	next.max_safe_temp = clamp(READ_ONCE(max_safe_temp), 350, 500);
 	next.batt_max_temp = clamp(READ_ONCE(batt_max_temp), 380, 520);
+	next.cool_hyst = clamp(READ_ONCE(cool_hyst), 0, 100);
 	next.stop_soc = clamp(READ_ONCE(stop_soc), 1, 100);
 
 	tune_lock(&flags);
@@ -989,6 +1033,8 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	vp_cur_idx = -1;
 	puc_cur_idx = -1;
 	sm_soc_latched = false;
+	atomic_set(&sm_stemp_latched, 0);
+	atomic_set(&sm_btemp_latched, 0);
 	sm_hold_start_ns = 0;
 	sm_slope_ts_ns = 0;
 	sm_last_slope = 0;
@@ -996,9 +1042,9 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	sm_last_temp_ts_ns = 0;
 	tune_unlock(flags);
 
-	pr_info("svooc_tune: hot-reloaded (%d steps, sv_curve=%d, puc_curve=%d, safe_max=%d, batt_max=%d, stop_soc=%d, full=%d)\n",
+	pr_info("svooc_tune: hot-reloaded (%d steps, sv_curve=%d, puc_curve=%d, safe_max=%d, batt_max=%d, cool=%d, stop_soc=%d, full=%d)\n",
 		next.n_steps, next_sv.n_pts, next_puc.n_pts,
-		next.max_safe_temp, next.batt_max_temp, next.stop_soc,
+		next.max_safe_temp, next.batt_max_temp, next.cool_hyst, next.stop_soc,
 		READ_ONCE(bypass_full_limit) ? 1 : 0);
 	return 0;
 }
@@ -1164,8 +1210,7 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 	sm_last_temp_ts_ns = now_ns;
 
 	if (shell_temp < -400 || shell_temp > 750 ||
-	    shell_temp >= g_active_cfg.max_safe_temp ||
-	    btemp >= g_active_cfg.batt_max_temp) {
+	    temp_cooldown_active(shell_temp, btemp)) {
 		sm_cur_idx = -1;
 		tune_unlock(flags);
 		return 0;
@@ -1301,9 +1346,9 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		temp = btemp;
 
 	if (temp < -400 || temp > 750 ||
-	    temp >= g_active_cfg.max_safe_temp ||
-	    (g_cgcl.bounds.ready && temp >= g_cgcl.bounds.safe_temp_max) ||
-	    btemp >= g_active_cfg.batt_max_temp) {
+	    temp_cooldown_active(temp, btemp) ||
+	    (g_cgcl.bounds.ready && temp >= g_cgcl.bounds.safe_temp_max)) {
+		puc_cur_idx = -1;
 		tune_unlock(flags);
 		return 0;
 	}
@@ -1422,8 +1467,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	sm_last_temp_ts_ns = now_ns;
 
 	if (stemp < -400 || stemp > 750 ||
-	    stemp >= g_active_cfg.max_safe_temp ||
-	    btemp >= g_active_cfg.batt_max_temp) {
+	    temp_cooldown_active(stemp, btemp)) {
 		vp_cur_idx = -1;
 		tune_unlock(flags);
 		return 0;
@@ -1512,7 +1556,7 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	batt_max = READ_ONCE(g_active_cfg.batt_max_temp);
 	if (stop_s < 100 && (soc >= stop_s || (READ_ONCE(sm_soc_latched) && soc > stop_s - 3)))
 		return 0;
-	if (btemp >= batt_max)
+	if (btemp >= batt_max || atomic_read(&sm_stemp_latched) || atomic_read(&sm_btemp_latched))
 		return 0;
 
 	ceil = READ_ONCE(ap_max_temp);
@@ -1639,7 +1683,7 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	batt_max = READ_ONCE(g_active_cfg.batt_max_temp);
 	if (stop_s < 100 && (soc >= stop_s || (READ_ONCE(sm_soc_latched) && soc > stop_s - 3)))
 		return 0;
-	if (btemp >= batt_max)
+	if (btemp >= batt_max || atomic_read(&sm_stemp_latched) || atomic_read(&sm_btemp_latched))
 		return 0;
 
 	if (!get_votable_name(votable_ptr, vname, sizeof(vname)))
@@ -1701,13 +1745,18 @@ static bool shell_kp_ok;
 
 static int shell_temp_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
-	int t, soc, btemp, stop_s, batt_max, safe_max;
+	int t, soc, btemp, stop_s;
 
 	t = (int)regs_return_value(regs);
 	if (t > 0 && t <= 800)
 		atomic_set(&g_cached_shell_temp, t);
 
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
+		return 0;
+
+	btemp = atomic_read(&g_cached_btemp);
+	/* 无论当前壳温是否低于 38°C，均先更新过温冷却回差锁存状态 */
+	if (t > 0 && t <= 750 && temp_cooldown_active(t, btemp))
 		return 0;
 
 	/* oplus_chglib_get_shell_temp 返回 0.1°C（如 433 = 43.3°C）；异常值/低温直接放行 */
@@ -1717,17 +1766,9 @@ static int shell_temp_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	atomic_inc(&stat_calls);
 
 	soc = atomic_read(&g_cached_soc);
-	btemp = atomic_read(&g_cached_btemp);
 	stop_s = READ_ONCE(g_active_cfg.stop_soc);
-	batt_max = READ_ONCE(g_active_cfg.batt_max_temp);
-	safe_max = READ_ONCE(g_active_cfg.max_safe_temp);
 
 	if (stop_s < 100 && (soc >= stop_s || (READ_ONCE(sm_soc_latched) && soc > stop_s - 3)))
-		return 0;
-	if (btemp >= batt_max)
-		return 0;
-	/* 直接对接用户设定的壳温上限 (max_safe_temp)：达到或超过即放行真实壳温 */
-	if (t >= safe_max)
 		return 0;
 
 	regs->regs[0] = 380;
