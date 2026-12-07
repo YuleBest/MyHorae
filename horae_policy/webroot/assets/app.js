@@ -3789,7 +3789,15 @@ function lgUpdateWallScrim() {
     : `rgba(245, 245, 247, ${(dim / 100).toFixed(2)})`;
 }
 
-function lgApplyWallpaper(dataUrl) {
+const LG_WALL_MODE_KEY = 'horae_lg_wall_mode';
+let _lgWallCurMode = 'none';
+
+function lgWallLabel(mode, blur, dim) {
+  if (mode === 'system') return `已同步桌面壁纸 · 模糊 ${blur}px · 遮罩 ${dim}%`;
+  return `已启用自定义壁纸 · 模糊 ${blur}px · 遮罩 ${dim}%`;
+}
+
+function lgApplyWallpaper(dataUrl, mode) {
   const layer = $('lgWallpaperLayer');
   const statusEl = $('lgWallStatus');
   const clearBtn = $('btnLgWallClear');
@@ -3800,13 +3808,15 @@ function lgApplyWallpaper(dataUrl) {
   const dim = Math.max(0, Math.min(60, parseInt(localStorage.getItem(LG_WALL_DIM_KEY) || '18', 10) || 18));
 
   if (dataUrl) {
+    _lgWallCurMode = mode || 'custom';
     layer.style.backgroundImage = `url("${dataUrl}")`;
     layer.style.filter = `blur(${blur}px) saturate(118%)`;
     document.body.classList.add('has-wallpaper');
-    if (statusEl) statusEl.textContent = `已启用自定义壁纸 · 模糊 ${blur}px · 遮罩 ${dim}%`;
+    if (statusEl) statusEl.textContent = lgWallLabel(_lgWallCurMode, blur, dim);
     if (clearBtn) clearBtn.style.display = '';
     if (tuning) tuning.style.display = '';
   } else {
+    _lgWallCurMode = 'none';
     layer.style.backgroundImage = '';
     layer.style.filter = '';
     document.body.classList.remove('has-wallpaper');
@@ -3822,7 +3832,6 @@ function lgApplyWallpaper(dataUrl) {
 }
 
 function lgExtractDominantHue(canvas) {
-  const ctx = canvas.getContext('2d');
   const sw = Math.min(48, canvas.width), sh = Math.min(48, canvas.height);
   const tmp = document.createElement('canvas');
   tmp.width = sw; tmp.height = sh;
@@ -3851,6 +3860,49 @@ function lgExtractDominantHue(canvas) {
   return Math.round((Math.atan2(sinSum, cosSum) * 180 / Math.PI + 360) % 360);
 }
 
+function lgExtractHueFromUrl(url) {
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 48; c.height = 48;
+      c.getContext('2d').drawImage(img, 0, 0, 48, 48);
+      const hue = lgExtractDominantHue(c);
+      if (hue !== null && typeof setMonetHue === 'function') {
+        setMonetHue(hue, '桌面壁纸主色', false);
+      }
+    } catch (_) {}
+  };
+  img.src = url;
+}
+
+async function lgSyncSystemWallpaper(silent) {
+  try {
+    const out = (await chgKsuExec(`sh "${CHG_CTL}" sys_wallpaper`)).trim();
+    if (out.startsWith('OK:')) {
+      const stamp = out.slice(3).trim() || String(Date.now());
+      const url = `./assets/sys_wallpaper.img?v=${encodeURIComponent(stamp)}`;
+      try {
+        localStorage.removeItem(LG_WALL_KEY);
+        localStorage.setItem(LG_WALL_MODE_KEY, 'system');
+      } catch (_) {}
+      lgApplyWallpaper(url, 'system');
+      const hasSavedHue = (() => { try { return !!localStorage.getItem('horae_hue'); } catch (_) { return false; } })();
+      if (!silent || !hasSavedHue) lgExtractHueFromUrl(url);
+      if (!silent && typeof toast === 'function') toast('已同步系统桌面壁纸');
+      return true;
+    }
+    if (!silent && typeof toast === 'function') {
+      toast('未检测到系统静态桌面壁纸（动态壁纸不支持）', 3200);
+    }
+  } catch (e) {
+    if (!silent && typeof toast === 'function') {
+      toast('同步桌面壁纸失败: ' + (e && e.message ? e.message : e), 3200);
+    }
+  }
+  return false;
+}
+
 function lgOnWallpaperFile(input) {
   const file = input && input.files && input.files[0];
   if (!file) return;
@@ -3869,11 +3921,15 @@ function lgOnWallpaperFile(input) {
       const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
       try {
         localStorage.setItem(LG_WALL_KEY, dataUrl);
+        localStorage.setItem(LG_WALL_MODE_KEY, 'custom');
       } catch (e) {
         const small = canvas.toDataURL('image/jpeg', 0.62);
-        try { localStorage.setItem(LG_WALL_KEY, small); } catch (_) {}
+        try {
+          localStorage.setItem(LG_WALL_KEY, small);
+          localStorage.setItem(LG_WALL_MODE_KEY, 'custom');
+        } catch (_) {}
       }
-      lgApplyWallpaper(localStorage.getItem(LG_WALL_KEY) || dataUrl);
+      lgApplyWallpaper(localStorage.getItem(LG_WALL_KEY) || dataUrl, 'custom');
       const hue = lgExtractDominantHue(canvas);
       if (hue !== null && typeof setMonetHue === 'function') {
         setMonetHue(hue, '壁纸主色', false);
@@ -3887,9 +3943,12 @@ function lgOnWallpaperFile(input) {
 }
 
 function lgClearWallpaper() {
-  try { localStorage.removeItem(LG_WALL_KEY); } catch (e) {}
-  lgApplyWallpaper('');
-  if (typeof toast === 'function') toast('已恢复默认极光氛围背景');
+  try {
+    localStorage.removeItem(LG_WALL_KEY);
+    localStorage.setItem(LG_WALL_MODE_KEY, 'none');
+  } catch (e) {}
+  lgApplyWallpaper('', 'none');
+  if (typeof toast === 'function') toast('已切换为默认极光氛围背景');
 }
 
 function lgSetWallBlur(v) {
@@ -3900,7 +3959,7 @@ function lgSetWallBlur(v) {
   if ($('lgWallBlurVal')) $('lgWallBlurVal').textContent = `${blur}px`;
   const dim = parseInt(localStorage.getItem(LG_WALL_DIM_KEY) || '18', 10) || 18;
   if ($('lgWallStatus') && document.body.classList.contains('has-wallpaper')) {
-    $('lgWallStatus').textContent = `已启用自定义壁纸 · 模糊 ${blur}px · 遮罩 ${dim}%`;
+    $('lgWallStatus').textContent = lgWallLabel(_lgWallCurMode, blur, dim);
   }
 }
 
@@ -3911,7 +3970,7 @@ function lgSetWallDim(v) {
   lgUpdateWallScrim();
   const blur = parseInt(localStorage.getItem(LG_WALL_BLUR_KEY) || '4', 10) || 4;
   if ($('lgWallStatus') && document.body.classList.contains('has-wallpaper')) {
-    $('lgWallStatus').textContent = `已启用自定义壁纸 · 模糊 ${blur}px · 遮罩 ${dim}%`;
+    $('lgWallStatus').textContent = lgWallLabel(_lgWallCurMode, blur, dim);
   }
 }
 
@@ -3922,8 +3981,15 @@ function lgSetWallDim(v) {
     }
   } catch (e) {}
   try {
+    const mode = localStorage.getItem(LG_WALL_MODE_KEY);
     const saved = localStorage.getItem(LG_WALL_KEY);
-    if (saved) lgApplyWallpaper(saved);
+    if (mode === 'none') {
+      lgApplyWallpaper('', 'none');
+    } else if (saved && mode !== 'system') {
+      lgApplyWallpaper(saved, 'custom');
+    } else {
+      lgSyncSystemWallpaper(true);
+    }
   } catch (e) {}
   const themeObs = new MutationObserver(lgUpdateWallScrim);
   themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });

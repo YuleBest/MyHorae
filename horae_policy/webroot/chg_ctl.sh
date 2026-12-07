@@ -60,9 +60,10 @@ other_apply_fpsgo)    cmd_other_apply_fpsgo "$@" ;;
 other_reset_fpsgo)    cmd_other_reset_fpsgo "$@" ;;
 svooc_tune_reload)    cmd_svooc_tune_reload "$@" ;;
 svooc_tune_apply)     cmd_svooc_tune_apply "$@" ;;
+sys_wallpaper)        cmd_sys_wallpaper "$@" ;;
 diag)                 shift; exec sh "$SCRIPT_DIR/diag_collect.sh" "$@" ;;
 *)
-    echo "Usage: $0 {status|read|save|restore|inject|enable|disable|reload|mtk_disable|mtk_enable|votable_cooldown_off|votable_cooldown_on|votable_curr_set|votable_curr_off|other_status|other_cpulimit_off|other_cpulimit_on|other_apply_fpsgo|other_reset_fpsgo|svooc_tune_reload|svooc_tune_apply|diag}"
+    echo "Usage: $0 {status|read|save|restore|inject|enable|disable|reload|mtk_disable|mtk_enable|votable_cooldown_off|votable_cooldown_on|votable_curr_set|votable_curr_off|other_status|other_cpulimit_off|other_cpulimit_on|other_apply_fpsgo|other_reset_fpsgo|svooc_tune_reload|svooc_tune_apply|sys_wallpaper|diag}"
     exit 1
     ;;
 esac

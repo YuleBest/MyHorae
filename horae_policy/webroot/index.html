@@ -245,11 +245,12 @@
       <div class="ctrl-row" style="padding-bottom:2px">
         <div class="ctrl-meta">
           <div class="ctrl-title">液态玻璃壁纸</div>
-          <div class="ctrl-sub" id="lgWallStatus">当前使用默认极光氛围光</div>
+          <div class="ctrl-sub" id="lgWallStatus">默认自动同步系统桌面壁纸</div>
         </div>
-        <div class="ctrl-actions">
+        <div class="ctrl-actions" style="flex-wrap:wrap;justify-content:flex-end">
           <input type="file" id="lgWallInput" accept="image/*" style="display:none" onchange="lgOnWallpaperFile(this)">
-          <button class="sm tonal-primary" onclick="document.getElementById('lgWallInput').click()">选择图片</button>
+          <button class="sm tonal-primary" onclick="lgSyncSystemWallpaper(false)">同步桌面</button>
+          <button class="sm" onclick="document.getElementById('lgWallInput').click()">选图</button>
           <button class="sm" id="btnLgWallClear" onclick="lgClearWallpaper()" style="display:none">清除</button>
         </div>
       </div>

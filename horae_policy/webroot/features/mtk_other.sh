@@ -295,3 +295,34 @@ cmd_other_reset_fpsgo() {
     rm -f /data/adb/horae_policy/fpsgo_temp.conf 2>/dev/null
     echo "OK: FPSGO custom persistence cleared (reboot restores kernel default)"
 }
+
+cmd_sys_wallpaper() {
+    _SRC=""
+    if [ -s /data/system/users/0/wallpaper ]; then
+        _SRC="/data/system/users/0/wallpaper"
+    elif [ -s /data/system/users/0/wallpaper_orig ]; then
+        _SRC="/data/system/users/0/wallpaper_orig"
+    fi
+    if [ -z "$_SRC" ]; then
+        echo "NONE"
+        return 0
+    fi
+    _DST_DIR="$MODDIR/webroot/assets"
+    _DST="$_DST_DIR/sys_wallpaper.img"
+    _STAMP_FILE="$_DST_DIR/.sys_wallpaper.stamp"
+    _STAMP=$(stat -c '%Y_%s' "$_SRC" 2>/dev/null | tr -d '\r\n ')
+    if [ -z "$_STAMP" ]; then
+        _STAMP=$(ls -l "$_SRC" 2>/dev/null | awk '{print $5}')
+    fi
+    _STAMP="${_STAMP:-1}"
+    _OLD_STAMP=""
+    [ -f "$_STAMP_FILE" ] && _OLD_STAMP=$(head -n 1 "$_STAMP_FILE" 2>/dev/null | tr -d '\r\n ')
+    if [ ! -s "$_DST" ] || [ "$_OLD_STAMP" != "$_STAMP" ]; then
+        mkdir -p "$_DST_DIR" 2>/dev/null
+        cp -f "$_SRC" "${_DST}.tmp" 2>/dev/null || { rm -f "${_DST}.tmp" 2>/dev/null; echo "ERR: copy wallpaper failed"; return 1; }
+        chmod 0644 "${_DST}.tmp" 2>/dev/null
+        mv -f "${_DST}.tmp" "$_DST" 2>/dev/null || { rm -f "${_DST}.tmp" 2>/dev/null; echo "ERR: move wallpaper failed"; return 1; }
+        printf '%s\n' "$_STAMP" > "$_STAMP_FILE" 2>/dev/null
+    fi
+    printf 'OK:%s\n' "$_STAMP"
+}

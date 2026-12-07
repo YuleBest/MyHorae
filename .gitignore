@@ -1,2 +1,6 @@
 # 打包产物（模块 zip 等）
 *.zip
+
+chg_rust/target/
+horae_policy/webroot/assets/sys_wallpaper.img
+horae_policy/webroot/assets/.sys_wallpaper.stamp
