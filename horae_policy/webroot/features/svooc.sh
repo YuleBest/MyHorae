@@ -192,7 +192,7 @@ cmd_svooc_tune_reload() {
     MAX_SLOPE=15
     MAX_SAFE_TEMP=470
     BATT_MAX_TEMP=470
-    COOL_HYST=30
+    COOL_HYST=15
     STOP_SOC=80
     AP_MAX_TEMP=680
     BYPASS_LED=0
@@ -209,7 +209,7 @@ HYST_TEMP=4
 MAX_SLOPE=15
 MAX_SAFE_TEMP=470
 BATT_MAX_TEMP=470
-COOL_HYST=30
+COOL_HYST=15
 STOP_SOC=80
 AP_MAX_TEMP=680
 BYPASS_LED=0
@@ -238,7 +238,7 @@ EOF
     printf '%s\n' "$MAX_SLOPE" > "$SVOOC_PARAM/max_slope" || exit 1
     printf '%s\n' "$MAX_SAFE_TEMP" > "$SVOOC_PARAM/max_safe_temp" || exit 1
     printf '%s\n' "$BATT_MAX_TEMP" > "$SVOOC_PARAM/batt_max_temp" || exit 1
-    [ -w "$SVOOC_PARAM/cool_hyst" ] && printf '%s\n' "${COOL_HYST:-30}" > "$SVOOC_PARAM/cool_hyst" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/cool_hyst" ] && printf '%s\n' "${COOL_HYST:-15}" > "$SVOOC_PARAM/cool_hyst" 2>/dev/null || true
     printf '%s\n' "$STOP_SOC" > "$SVOOC_PARAM/stop_soc" || exit 1
     [ -w "$SVOOC_PARAM/ap_max_temp" ] && printf '%s\n' "${AP_MAX_TEMP:-680}" > "$SVOOC_PARAM/ap_max_temp" 2>/dev/null || true
     [ -w "$SVOOC_PARAM/bypass_led_on" ] && printf '%s\n' "${BYPASS_LED:-0}" > "$SVOOC_PARAM/bypass_led_on" 2>/dev/null || true
@@ -246,7 +246,7 @@ EOF
     [ -w "$SVOOC_PARAM/bypass_full_limit" ] && printf '%s\n' "${BYPASS_FULL:-1}" > "$SVOOC_PARAM/bypass_full_limit" 2>/dev/null || true
     printf '1\n' > "$SVOOC_PARAM/reload" || { echo "ERR: kernel reload rejected"; exit 1; }
     printf '%s\n' "$ENABLE" > "$SVOOC_PARAM/enable" || exit 1
-    echo "OK: svooc_tune reloaded (enable=$ENABLE cool=${COOL_HYST:-30} stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-680} led=${BYPASS_LED:-0} smart=${BYPASS_SMART:-1} full=${BYPASS_FULL:-1})"
+    echo "OK: svooc_tune reloaded (enable=$ENABLE cool=${COOL_HYST:-15} stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-680} led=${BYPASS_LED:-0} smart=${BYPASS_SMART:-1} full=${BYPASS_FULL:-1})"
 }
 
 cmd_svooc_tune_apply() {
@@ -262,7 +262,7 @@ cmd_svooc_tune_apply() {
     _LED="${11:-0}"
     _SMART="${12:-1}"
     _FULL="${13:-1}"
-    _COOL="${14:-30}"
+    _COOL="${14:-15}"
     echo "$_EN" | grep -qE '^[01]$' || { echo "ERR: invalid enable"; exit 1; }
     echo "$_LED" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_led"; exit 1; }
     echo "$_SMART" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_smart"; exit 1; }

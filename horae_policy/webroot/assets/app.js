@@ -3511,7 +3511,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   const slope = svReadDeci('svSlopeInput');
   const safeT = svReadDeci('svSafeTempInput');
   const battT = svReadDeci('svBattTempInput');
-  const coolHyst = $('svCoolHystInput') ? svReadDeci('svCoolHystInput') : 30;
+  const coolHyst = $('svCoolHystInput') ? svReadDeci('svCoolHystInput') : 15;
   const stopSoc = parseInt($('svStopSocInput')?.value, 10);
   const apMax = svReadDeci('svApMaxInput');
   const bypassLed = $('svBypassLedSwitch')?.checked ? 1 : 0;

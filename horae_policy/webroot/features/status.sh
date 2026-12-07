@@ -258,7 +258,7 @@ EOF
     SV_SLOPE=$(num_or "$SV_SLOPE" 15)
     SV_SAFE=$(num_or "$SV_SAFE" 470)
     SV_BTEMP=$(num_or "$SV_BTEMP" 470)
-    SV_COOL=$(num_or "$SV_COOL" 30)
+    SV_COOL=$(num_or "$SV_COOL" 15)
     SV_SOC=$(num_or "$SV_SOC" 80)
     SV_AP=$(num_or "$SV_AP" 680)
     SV_LED=$(num_or "$SV_LED" 0)

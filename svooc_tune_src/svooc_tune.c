@@ -613,7 +613,7 @@ static struct tune_cfg g_active_cfg = {
 	.max_slope = 15,
 	.max_safe_temp = 470,
 	.batt_max_temp = 470,
-	.cool_hyst = 30,
+	.cool_hyst = 15,
 	.stop_soc = 80,
 };
 
@@ -651,9 +651,9 @@ static int batt_max_temp = 470;
 module_param(batt_max_temp, int, 0644);
 MODULE_PARM_DESC(batt_max_temp, "fallback to stock when real batt_temp >= batt_max_temp (0.1C, default 470)");
 
-static int cool_hyst = 30;
+static int cool_hyst = 15;
 module_param(cool_hyst, int, 0644);
-MODULE_PARM_DESC(cool_hyst, "cooldown hysteresis in 0.1C after hitting max_safe_temp/batt_max_temp (default 30 = 3.0C, 0 = off)");
+MODULE_PARM_DESC(cool_hyst, "cooldown hysteresis in 0.1C after hitting max_safe_temp/batt_max_temp (default 15 = 1.5C, 0 = off)");
 
 static int stop_soc = 80;
 module_param(stop_soc, int, 0644);
