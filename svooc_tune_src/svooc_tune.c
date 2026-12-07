@@ -914,6 +914,10 @@ static int pid_profile = 1;
 module_param(pid_profile, int, 0644);
 MODULE_PARM_DESC(pid_profile, "closed-loop PID damping profile: 0=eco, 1=balanced (default), 2=turbo");
 
+static int proto_mode;
+module_param(proto_mode, int, 0644);
+MODULE_PARM_DESC(proto_mode, "0=stock, 1=disable UFCS, 2=SVOOC/VOOC only, 3=PPS/PD only, 4=UFCS only");
+
 static char cfg_curve[384] = "";
 module_param_string(cfg_curve, cfg_curve, sizeof(cfg_curve), 0644);
 MODULE_PARM_DESC(cfg_curve, "SVOOC curve: temp01:ma[:hyst01],... (empty = legacy cfg_steps)");
@@ -2377,11 +2381,33 @@ static struct kretprobe tz_krp = {
  */
 static atomic_t g_votable_name_off = ATOMIC_INIT(-1);
 
+#define CPA_PROTO_PD   1
+#define CPA_PROTO_PPS  2
+#define CPA_PROTO_VOOC 3
+#define CPA_PROTO_UFCS 4
+
+static bool proto_is_blocked(int mode, int ptype)
+{
+	switch (mode) {
+	case 1: /* 禁用 UFCS */
+		return ptype == CPA_PROTO_UFCS;
+	case 2: /* 仅允许 SVOOC/VOOC (屏蔽 UFCS / PPS) */
+		return ptype == CPA_PROTO_UFCS || ptype == CPA_PROTO_PPS;
+	case 3: /* 仅允许 PPS/PD (屏蔽 VOOC / UFCS) */
+		return ptype == CPA_PROTO_VOOC || ptype == CPA_PROTO_UFCS;
+	case 4: /* 仅允许 UFCS (屏蔽 VOOC / PPS) */
+		return ptype == CPA_PROTO_VOOC || ptype == CPA_PROTO_PPS;
+	default:
+		return false;
+	}
+}
+
 static bool is_known_votable_name(const char *s)
 {
 	static const char *const known[] = {
 		"VOOC_CURR", "PPS_CURR", "UFCS_CURR", "WIRED_FCC", "WIRED_ICL",
-		"VOOC_NOT_ALLOW", "VOOC_DISABLE", "COOL_DOWN", "CHG_DISABLE",
+		"VOOC_NOT_ALLOW", "VOOC_DISABLE", "UFCS_NOT_ALLOW", "UFCS_DISABLE",
+		"PPS_NOT_ALLOW", "PPS_DISABLE", "COOL_DOWN", "CHG_DISABLE",
 		"WIRED_CHARGING_DISABLE", "WIRED_CHARGE_SUSPEND", "CHG_SUSPEND",
 		"FV_MAX", "FV_MIN",
 	};
@@ -2442,12 +2468,48 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	bool smart_chg = READ_ONCE(bypass_smart_chg) || (READ_ONCE(g_active_cfg.ctrl_mode) == 1);
 	char vname[28];
 	char cname[28];
-	int soc, btemp, stemp, stop_s, batt_max, safe_max;
-	bool is_vooc_allow, is_vooc_disable, is_cool_down;
+	int soc, btemp, stemp, stop_s, batt_max, safe_max, pmode;
+	bool is_vooc_allow, is_vooc_disable, is_cool_down, have_vname = false;
 
-	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
-	    !atomic_read(&g_cached_charging) || atomic_read(&g_safe_bypass) ||
-	    !kaddr_valid(client_ptr))
+	if (!READ_ONCE(enable) || !kaddr_valid(client_ptr))
+		return 0;
+
+	pmode = clamp(READ_ONCE(proto_mode), 0, 4);
+
+	/*
+	 * 协议控制独立于 g_cached_charging / g_safe_bypass：
+	 * 刚插电进入 switch_check_work 时即截断被屏蔽协议的 *_DISABLE / *_NOT_ALLOW，
+	 * 让驱动立即调用 oplus_cpa_switch_end() 切换到目标协议。
+	 */
+	if (pmode != 0) {
+		if (!get_votable_name(votable_ptr, vname, sizeof(vname)))
+			return 0;
+		have_vname = true;
+		if (proto_is_blocked(pmode, CPA_PROTO_UFCS) &&
+		    (strcmp(vname, "UFCS_DISABLE") == 0 ||
+		     strcmp(vname, "UFCS_NOT_ALLOW") == 0)) {
+			regs->regs[2] = 1;
+			regs->regs[3] = 1;
+			return 0;
+		}
+		if (proto_is_blocked(pmode, CPA_PROTO_PPS) &&
+		    (strcmp(vname, "PPS_DISABLE") == 0 ||
+		     strcmp(vname, "PPS_NOT_ALLOW") == 0)) {
+			regs->regs[2] = 1;
+			regs->regs[3] = 1;
+			return 0;
+		}
+		if (proto_is_blocked(pmode, CPA_PROTO_VOOC) &&
+		    (strcmp(vname, "VOOC_DISABLE") == 0 ||
+		     strcmp(vname, "VOOC_NOT_ALLOW") == 0)) {
+			regs->regs[2] = 1;
+			regs->regs[3] = 1;
+			return 0;
+		}
+	}
+
+	if (!atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging) ||
+	    atomic_read(&g_safe_bypass))
 		return 0;
 
 	soc = atomic_read(&g_cached_soc);
@@ -2459,7 +2521,7 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	if (btemp >= batt_max || atomic_read(&sm_stemp_latched) || atomic_read(&sm_btemp_latched))
 		return 0;
 
-	if (!get_votable_name(votable_ptr, vname, sizeof(vname)))
+	if (!have_vname && !get_votable_name(votable_ptr, vname, sizeof(vname)))
 		return 0;
 
 	is_vooc_allow = (strcmp(vname, "VOOC_NOT_ALLOW") == 0);
@@ -2577,10 +2639,67 @@ static bool register_shell_kretprobe(void)
 	return false;
 }
 
+static bool cpa_power_kp_ok;
+static bool cpa_req_kp_ok;
+
+static int cpa_power_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	int pmode;
+	int ptype;
+
+	if (!READ_ONCE(enable))
+		return 0;
+	pmode = clamp(READ_ONCE(proto_mode), 0, 4);
+	if (pmode == 0)
+		return 0;
+	ptype = (int)regs->regs[1];
+	if (proto_is_blocked(pmode, ptype))
+		regs->regs[2] = 0;
+	return 0;
+}
+
+static int cpa_req_pre(struct kprobe *p, struct pt_regs *regs)
+{
+	int pmode;
+	int ptype;
+
+	if (!READ_ONCE(enable))
+		return 0;
+	pmode = clamp(READ_ONCE(proto_mode), 0, 4);
+	if (pmode == 0)
+		return 0;
+	ptype = (int)regs->regs[1];
+	if (proto_is_blocked(pmode, ptype))
+		regs->regs[1] = (unsigned long)-1L;
+	return 0;
+}
+
+static struct kprobe cpa_power_kp = {
+	.pre_handler = cpa_power_pre,
+};
+
+static struct kprobe cpa_req_kp = {
+	.pre_handler = cpa_req_pre,
+};
+
 static struct kprobe vote_kp = {
 	.symbol_name = "oplus_chg_v2:vote",
 	.pre_handler = vote_pre,
 };
+
+static bool register_cands_kprobe(struct kprobe *kp, const char * const *cands, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		kp->symbol_name = cands[i];
+		kp->addr = NULL;
+		kp->flags = 0;
+		if (register_kprobe(kp) == 0)
+			return true;
+	}
+	return false;
+}
 
 static bool register_vote_kprobe(void)
 {
@@ -2589,16 +2708,26 @@ static bool register_vote_kprobe(void)
 		"oplus_chg:vote",
 		"vote",
 	};
-	int i;
+	return register_cands_kprobe(&vote_kp, cands, ARRAY_SIZE(cands));
+}
 
-	for (i = 0; i < ARRAY_SIZE(cands); i++) {
-		vote_kp.symbol_name = cands[i];
-		vote_kp.addr = NULL;
-		vote_kp.flags = 0;
-		if (register_kprobe(&vote_kp) == 0)
-			return true;
-	}
-	return false;
+static void register_cpa_kprobes(void)
+{
+	static const char * const pow_cands[] = {
+		"oplus_chg_v2:oplus_cpa_protocol_set_power",
+		"oplus_chg:oplus_cpa_protocol_set_power",
+		"oplus_cpa_protocol_set_power",
+	};
+	static const char * const req_cands[] = {
+		"oplus_chg_v2:oplus_cpa_request",
+		"oplus_chg:oplus_cpa_request",
+		"oplus_cpa_request",
+	};
+
+	if (register_cands_kprobe(&cpa_power_kp, pow_cands, ARRAY_SIZE(pow_cands)))
+		cpa_power_kp_ok = true;
+	if (register_cands_kprobe(&cpa_req_kp, req_cands, ARRAY_SIZE(req_cands)))
+		cpa_req_kp_ok = true;
 }
 
 static bool register_voocphy_kprobe(void)
@@ -2675,8 +2804,17 @@ static int __init svooc_tune_init(void)
 		vote_kp_ok = true;
 	if (register_shell_kretprobe())
 		shell_kp_ok = true;
+	register_cpa_kprobes();
 
 	if (!kp_ok && !puc_kp_ok && !voocphy_kp_ok && !vote_kp_ok && !shell_kp_ok) {
+		if (cpa_req_kp_ok) {
+			unregister_kprobe(&cpa_req_kp);
+			cpa_req_kp_ok = false;
+		}
+		if (cpa_power_kp_ok) {
+			unregister_kprobe(&cpa_power_kp);
+			cpa_power_kp_ok = false;
+		}
 		if (tz_kp_ok) {
 			unregister_kretprobe(&tz_krp);
 			tz_kp_ok = false;
@@ -2687,10 +2825,12 @@ static int __init svooc_tune_init(void)
 
 	if (READ_ONCE(enable))
 		psy_poll_fn(NULL);
-	pr_info("svooc_tune: ready (enable=%d, ap_max=%d, cgcl=%d, puc=%d, voocphy=%d, vote=%d, shell=%d, led=%d, smart=%d, full=%d)\n",
+	pr_info("svooc_tune: ready (enable=%d, ap_max=%d, cgcl=%d, puc=%d, voocphy=%d, vote=%d, shell=%d, cpa=%d/%d, proto=%d, led=%d, smart=%d, full=%d)\n",
 		enable ? 1 : 0, READ_ONCE(ap_max_temp),
 		kp_ok ? 1 : 0, puc_kp_ok ? 1 : 0, voocphy_kp_ok ? 1 : 0,
 		vote_kp_ok ? 1 : 0, shell_kp_ok ? 1 : 0,
+		cpa_power_kp_ok ? 1 : 0, cpa_req_kp_ok ? 1 : 0,
+		clamp(READ_ONCE(proto_mode), 0, 4),
 		bypass_led_on ? 1 : 0, bypass_smart_chg ? 1 : 0,
 		bypass_full_limit ? 1 : 0);
 	return 0;
@@ -2701,6 +2841,14 @@ static void __exit svooc_tune_exit(void)
 	atomic_set(&g_unloading, 1);
 	WRITE_ONCE(enable, false);
 	cancel_delayed_work_sync(&psy_poll_dw);
+	if (cpa_req_kp_ok) {
+		unregister_kprobe(&cpa_req_kp);
+		cpa_req_kp_ok = false;
+	}
+	if (cpa_power_kp_ok) {
+		unregister_kprobe(&cpa_power_kp);
+		cpa_power_kp_ok = false;
+	}
 	if (voocphy_kp_ok) {
 		unregister_kprobe(&voocphy_kp);
 		voocphy_kp_ok = false;

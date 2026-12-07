@@ -151,6 +151,7 @@ load_svooc_conf() {
             CTRL_MODE)     case "$_v" in 0|1) CTRL_MODE="$_v" ;; esac ;;
             TARGET_TEMP)   case "$_v" in ""|*[!0-9]*) ;; *) TARGET_TEMP="$_v" ;; esac ;;
             PID_PROFILE)   case "$_v" in 0|1|2) PID_PROFILE="$_v" ;; esac ;;
+            PROTO_MODE)    case "$_v" in 0|1|2|3|4) PROTO_MODE="$_v" ;; esac ;;
         esac
     done < "$SVOOC_CONF"
 }
@@ -228,6 +229,7 @@ cmd_svooc_tune_reload() {
     CTRL_MODE=1
     TARGET_TEMP=425
     PID_PROFILE=1
+    PROTO_MODE=0
     if [ -f "$SVOOC_CONF" ]; then
         load_svooc_conf
     else
@@ -248,6 +250,7 @@ BYPASS_FULL=1
 CTRL_MODE=1
 TARGET_TEMP=425
 PID_PROFILE=1
+PROTO_MODE=0
 EOF
     fi
     # 优先从普通充电分协议曲线文件提取 SVOOC / PPS(UFCS) 曲线
@@ -281,9 +284,38 @@ EOF
     [ -w "$SVOOC_PARAM/ctrl_mode" ] && echo "${CTRL_MODE:-1}" > "$SVOOC_PARAM/ctrl_mode" 2>/dev/null || true
     [ -w "$SVOOC_PARAM/target_temp" ] && echo "${TARGET_TEMP:-425}" > "$SVOOC_PARAM/target_temp" 2>/dev/null || true
     [ -w "$SVOOC_PARAM/pid_profile" ] && echo "${PID_PROFILE:-1}" > "$SVOOC_PARAM/pid_profile" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/proto_mode" ] && echo "${PROTO_MODE:-0}" > "$SVOOC_PARAM/proto_mode" 2>/dev/null || true
     echo "1" > "$SVOOC_PARAM/reload" || { echo "ERR: kernel reload rejected"; exit 1; }
     echo "$ENABLE" > "$SVOOC_PARAM/enable" || { echo "ERR: write enable failed"; exit 1; }
-    echo "OK: svooc_tune reloaded (enable=$ENABLE mode=${CTRL_MODE:-1} target=${TARGET_TEMP:-425} prof=${PID_PROFILE:-1} cool=${COOL_HYST:-15} stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-680})"
+    svooc_sync_proto_votables "$ENABLE" "${PROTO_MODE:-0}"
+    echo "OK: svooc_tune reloaded (enable=$ENABLE mode=${CTRL_MODE:-1} target=${TARGET_TEMP:-425} prof=${PID_PROFILE:-1} proto=${PROTO_MODE:-0} cool=${COOL_HYST:-15} stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-680})"
+}
+
+svooc_sync_proto_votables() {
+    _sp_en="${1:-0}"
+    _sp_mode="${2:-0}"
+    [ "$_sp_en" = "1" ] || _sp_mode="0"
+    _sp_ufcs=0
+    _sp_pps=0
+    _sp_vooc=0
+    case "$_sp_mode" in
+        1) _sp_ufcs=1 ;;
+        2) _sp_ufcs=1; _sp_pps=1 ;;
+        3) _sp_vooc=1; _sp_ufcs=1 ;;
+        4) _sp_vooc=1; _sp_pps=1 ;;
+    esac
+    for _sp_pair in "UFCS_DISABLE:$_sp_ufcs" "PPS_DISABLE:$_sp_pps" "VOOC_DISABLE:$_sp_vooc"; do
+        _sp_vn="${_sp_pair%%:*}"
+        _sp_want="${_sp_pair#*:}"
+        _sp_fa="/proc/oplus-votable/$_sp_vn/force_active"
+        [ -e "$_sp_fa" ] || continue
+        _sp_cur=$(cat "$_sp_fa" 2>/dev/null | tr -d '\r\n ')
+        if [ "$_sp_want" = "1" ]; then
+            command -v votable_force_set >/dev/null 2>&1 && votable_force_set "$_sp_vn" 1 1 >/dev/null 2>&1 || true
+        elif [ "$_sp_cur" = "1" ]; then
+            command -v votable_force_set >/dev/null 2>&1 && votable_force_set "$_sp_vn" 0 0 >/dev/null 2>&1 || true
+        fi
+    done
 }
 
 cmd_svooc_tune_apply() {
@@ -303,12 +335,14 @@ cmd_svooc_tune_apply() {
     _MODE="${15:-1}"
     _TARGET="${16:-425}"
     _PROF="${17:-1}"
+    _PMODE="${18:-0}"
     echo "$_EN" | grep -qE '^[01]$' || { echo "ERR: invalid enable"; exit 1; }
     echo "$_LED" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_led"; exit 1; }
     echo "$_SMART" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_smart"; exit 1; }
     echo "$_FULL" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_full"; exit 1; }
     echo "$_MODE" | grep -qE '^[01]$' || { echo "ERR: invalid ctrl_mode"; exit 1; }
     echo "$_PROF" | grep -qE '^[012]$' || { echo "ERR: invalid pid_profile"; exit 1; }
+    echo "$_PMODE" | grep -qE '^[0-4]$' || { echo "ERR: invalid proto_mode"; exit 1; }
     echo "$_STEPS" | grep -qE '^[0-9:,]+$' || { echo "ERR: invalid steps format"; exit 1; }
     for _n in "$_HOLD" "$_HYST" "$_SLOPE" "$_SAFE" "$_BTEMP" "$_SOC" "$_AP" "$_COOL" "$_TARGET"; do
         echo "$_n" | grep -qE '^[0-9]+$' || { echo "ERR: non-numeric param"; exit 1; }
@@ -339,6 +373,7 @@ BYPASS_FULL=$_FULL
 CTRL_MODE=$_MODE
 TARGET_TEMP=$_TARGET
 PID_PROFILE=$_PROF
+PROTO_MODE=$_PMODE
 EOF
     mv -f "$SVOOC_CONF.tmp" "$SVOOC_CONF"
     if [ -d "$SVOOC_PARAM" ] || [ -f "$SVOOC_KO" ]; then

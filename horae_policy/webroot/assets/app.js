@@ -2545,6 +2545,9 @@ async function chgRefreshStatus() {
         if ($('svPidProfileSelect') && s.sv_pid_prof !== undefined) {
           $('svPidProfileSelect').value = String(Math.max(0, Math.min(2, Number(s.sv_pid_prof) || 0)));
         }
+        if ($('svProtoModeSelect') && s.sv_proto !== undefined) {
+          $('svProtoModeSelect').value = String(Math.max(0, Math.min(4, Number(s.sv_proto) || 0)));
+        }
       }
       const fasTel = $('svFasTelemetry');
       if (fasTel) {
@@ -3579,11 +3582,12 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   const ctrlMode = $('svCtrlModeSelect') ? (parseInt($('svCtrlModeSelect').value, 10) === 0 ? 0 : 1) : 1;
   const targetT = $('svTargetTempInput') ? svReadDeci('svTargetTempInput') : 425;
   const pidProf = $('svPidProfileSelect') ? parseInt($('svPidProfileSelect').value, 10) : 1;
+  const protoMode = $('svProtoModeSelect') ? parseInt($('svProtoModeSelect').value, 10) : 0;
 
   if (!/^[0-9:,]+$/.test(steps)) {
     throw new Error('阶梯格式错误（壳温单位 0.1°C），示例: 405:22,415:18,425:15,435:12');
   }
-  if ([hold, hyst, slope, safeT, battT, coolHyst, stopSoc, apMax, targetT, pidProf].some(v => isNaN(v))) {
+  if ([hold, hyst, slope, safeT, battT, coolHyst, stopSoc, apMax, targetT, pidProf, protoMode].some(v => isNaN(v))) {
     throw new Error('请填写完整的安全截止参数');
   }
   // 与内核 clamp 边界保持一致，超界直接拦下而不是让它静默截断后与 UI 显示不一致
@@ -3596,6 +3600,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   if (targetT < 350 || targetT > 470) svRangeErrs.push(`目标稳态温度需在 35.0~47.0°C (当前 ${svDeciToStr(targetT)})`);
   if (targetT > safeT - 5) svRangeErrs.push(`目标稳态温度需至少低于壳温截止红线 0.5°C`);
   if (pidProf < 0 || pidProf > 2) svRangeErrs.push(`闭环阻尼档位非法 (${pidProf})`);
+  if (protoMode < 0 || protoMode > 4) svRangeErrs.push(`快充协议模式非法 (${protoMode})`);
   if (hold < 2 || hold > 120) svRangeErrs.push(`升档稳态等待需在 2~120 秒 (当前 ${hold})`);
   if (stopSoc < 1 || stopSoc > 100) svRangeErrs.push(`高电量退回需在 1~100% (当前 ${stopSoc})`);
   if (apMax !== 0 && (apMax < 450 || apMax > 750)) svRangeErrs.push(`主板温区放行上限需为 0(关闭) 或 45.0~75.0°C (当前 ${svDeciToStr(apMax)})`);
@@ -3603,7 +3608,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
     throw new Error(svRangeErrs.join('；'));
   }
   const out = await chgKsuExec(
-    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull} ${coolHyst} ${ctrlMode} ${targetT} ${pidProf}`
+    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull} ${coolHyst} ${ctrlMode} ${targetT} ${pidProf} ${protoMode}`
   );
   _svTuneUserEditing = false;
   if (out && out.includes('ERR:')) {
@@ -3611,7 +3616,9 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   }
   if (!silent) {
     const modeLabel = ctrlMode === 1 ? `FAS闭环(目标=${svDeciToStr(targetT)}°C)` : '曲线直控';
-    toast(`SVOOC 内核控温已热加载 (启用=${en}, 模式=${modeLabel})`);
+    const protoNames = ['原厂', '禁用UFCS', '仅SVOOC', '仅PPS', '仅UFCS'];
+    const protoTag = protoMode > 0 ? `, 协议=${protoNames[protoMode] || protoMode}` : '';
+    toast(`SVOOC 内核控温已热加载 (启用=${en}, 模式=${modeLabel}${protoTag})`);
   }
 }
 
