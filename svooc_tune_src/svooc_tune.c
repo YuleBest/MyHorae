@@ -510,14 +510,16 @@ static bool scan_voocphy_set_fastchg_current(unsigned long fn, struct voocphy_de
 						}
 					}
 				}
-				vd->fn_addr = fn;
-				vd->off_max = o0;
-				vd->off_ap = o1;
-				vd->off_full = o2;
-				vd->off_temp = o_temp;
-				vd->off_expect = o_expect;
-				vd->off_spec = o_spec;
-				return true;
+				if (o_spec >= 0) {
+					vd->fn_addr = fn;
+					vd->off_max = o0;
+					vd->off_ap = o1;
+					vd->off_full = o2;
+					vd->off_temp = o_temp;
+					vd->off_expect = o_expect;
+					vd->off_spec = o_spec;
+					return true;
+				}
 			}
 		}
 	}
@@ -664,11 +666,11 @@ static bool bypass_full_limit = true;
 module_param(bypass_full_limit, bool, 0644);
 MODULE_PARM_DESC(bypass_full_limit, "conditionally relax voocphy full_limit when vbat < 4300mV and below redlines (default 1)");
 
-static char cfg_curve[256] = "";
+static char cfg_curve[384] = "";
 module_param_string(cfg_curve, cfg_curve, sizeof(cfg_curve), 0644);
 MODULE_PARM_DESC(cfg_curve, "SVOOC curve: temp01:ma[:hyst01],... (empty = legacy cfg_steps)");
 
-static char cfg_puc_curve[256] = "";
+static char cfg_puc_curve[384] = "";
 module_param_string(cfg_puc_curve, cfg_puc_curve, sizeof(cfg_puc_curve), 0644);
 MODULE_PARM_DESC(cfg_puc_curve, "PPS/UFCS curve: temp01:ma[:hyst01],... (empty = fallback cfg_curve)");
 
@@ -703,6 +705,8 @@ static int g_puc_seen_max_ma;
 static atomic_t g_cached_soc = ATOMIC_INIT(100);
 static atomic_t g_cached_btemp = ATOMIC_INIT(480);
 static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
+static atomic_t g_vbat_valid = ATOMIC_INIT(0);
+static atomic64_t g_vbat_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
 static atomic_t g_cached_charging = ATOMIC_INIT(0);
 static atomic_t g_psy_valid = ATOMIC_INIT(0);
@@ -716,7 +720,7 @@ static void psy_poll_fn(struct work_struct *work)
 {
 	struct power_supply *psy;
 	union power_supply_propval val;
-	bool got_soc = false, got_temp = false, charging = false;
+	bool got_soc = false, got_temp = false, got_vbat = false, charging = false;
 
 	if (!READ_ONCE(enable))
 		return;
@@ -736,14 +740,23 @@ static void psy_poll_fn(struct work_struct *work)
 
 			if (mv > 5500)
 				mv /= 2;
-			if (mv >= 2500 && mv <= 5000)
+			if (mv >= 2500 && mv <= 5000) {
 				atomic_set(&g_cached_vbat, mv);
+				atomic64_set(&g_vbat_ts_ns, (s64)ktime_get_boottime_ns());
+				got_vbat = true;
+			}
 		}
 		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_STATUS, &val) == 0 &&
 		    val.intval == POWER_SUPPLY_STATUS_CHARGING) {
 			charging = true;
 		}
 		power_supply_put(psy);
+	}
+	if (!got_vbat) {
+		atomic_set(&g_cached_vbat, 4500);
+		atomic_set(&g_vbat_valid, 0);
+	} else {
+		atomic_set(&g_vbat_valid, 1);
 	}
 
 	if (!charging) {
@@ -782,6 +795,7 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		atomic_set(&g_psy_valid, 0);
 		atomic_set(&g_cached_charging, 0);
 		atomic_set(&g_cached_vbat, 4500);
+		atomic_set(&g_vbat_valid, 0);
 	}
 	return 0;
 }
@@ -1364,11 +1378,22 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	soc = atomic_read(&g_cached_soc);
 	btemp = atomic_read(&g_cached_btemp);
 	vbat = atomic_read(&g_cached_vbat);
+	/* 无拟合壳温的机型与原厂一致，回退使用电池温度作为参考 */
 	stemp = atomic_read(&g_cached_shell_temp);
 	if (stemp <= 0 || stemp > 750)
 		stemp = btemp;
 
 	now_ns = ktime_get_boottime_ns();
+
+	/* 严守原厂硬件规格上限（fail-closed）：必须成功读取且校验通过才允许接管 */
+	if (g_voocphy.off_temp < 0 || g_voocphy.off_spec < 0)
+		return 0;
+	if (!rd_u32_checked(chip + (unsigned long)g_voocphy.off_temp, &temp_curr) ||
+	    temp_curr == 0 || temp_curr > 150)
+		return 0;
+	if (!rd_u32_checked(chip + (unsigned long)g_voocphy.off_spec, &spec_curr) ||
+	    spec_curr > 150)
+		return 0;
 
 	tune_lock(&flags);
 	if (g_svooc_curve.n_pts <= 0) {
@@ -1403,30 +1428,30 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 
 	target_ma = eval_curve_locked(&g_svooc_curve, stemp, &vp_cur_idx);
 	target_100 = clamp((target_ma + 50) / 100, 5, 120);
+	if (target_100 > (int)temp_curr)
+		target_100 = (int)temp_curr;
+	if (spec_curr > 0 && target_100 > (int)spec_curr)
+		target_100 = (int)spec_curr;
 	sm_last_out = target_100;
 	tune_unlock(flags);
 
 	atomic_inc(&stat_calls);
-
-	/* 严守原厂硬件规格上限：绝不超过 temp_curr 与 batt_spec_curr */
-	if (rd_u32_checked(chip + (unsigned long)g_voocphy.off_temp, &temp_curr) &&
-	    temp_curr > 0 && target_100 > (int)temp_curr)
-		target_100 = (int)temp_curr;
-	if (g_voocphy.off_spec >= 0 &&
-	    rd_u32_checked(chip + (unsigned long)g_voocphy.off_spec, &spec_curr) &&
-	    spec_curr > 0 && target_100 > (int)spec_curr)
-		target_100 = (int)spec_curr;
 
 	WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_max), (u32)target_100);
 	if (rd_u32_checked(chip + (unsigned long)g_voocphy.off_ap, &ap_curr) &&
 	    ap_curr < (u32)target_100)
 		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
 
-	/* 条件放宽 full_limit：仅限低电压非恒压段（vbat < 4.30V），恒压满充段 100% 放行原厂 */
-	if (READ_ONCE(bypass_full_limit) && vbat > 2500 && vbat < VOOCPHY_CV_GUARD_MV &&
-	    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
-	    full_lim > 0 && full_lim < (u32)target_100) {
-		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_full), (u32)target_100);
+	/* 条件放宽 full_limit：仅限新鲜有效且非恒压段（vbat < 4.30V），过期或恒压段 100% 放行原厂 */
+	if (READ_ONCE(bypass_full_limit) && atomic_read(&g_vbat_valid)) {
+		u64 vbat_ts = (u64)atomic64_read(&g_vbat_ts_ns);
+
+		if (now_ns >= vbat_ts && (now_ns - vbat_ts) < 10ULL * 1000000000ULL &&
+		    vbat > 2500 && vbat < VOOCPHY_CV_GUARD_MV &&
+		    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
+		    full_lim > 0 && full_lim < (u32)target_100) {
+			WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_full), (u32)target_100);
+		}
 	}
 
 	atomic_inc(&stat_overrides);

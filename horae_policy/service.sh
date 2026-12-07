@@ -62,6 +62,16 @@ if [ -f "$CUSTOM_HORAE" ]; then
     dumpsys horae config >/dev/null 2>&1
 fi
 
+# 清理旧版遗留在 /data/oplus_lib/ 且属于本模块的充电曲线文件，确保旧 ptrace 机制彻底退场
+if [ -f "$OWN_LIST" ]; then
+    for _old_cf in /data/oplus_lib/charging_hyper_mode_config.txt /data/oplus_lib/charging_thermal_config_default.txt; do
+        if [ -f "$_old_cf" ] && grep -qxF "$_old_cf" "$OWN_LIST" 2>/dev/null; then
+            rm -f "$_old_cf" 2>/dev/null
+        fi
+    done
+fi
+touch /data/adb/horae_policy/chg_disabled 2>/dev/null
+
 # 初始化极速充电曲线到持久化目录 /data/adb/horae_policy/curves/（无极速表机型自动回退普通表）
 CURVE_DIR="/data/adb/horae_policy/curves"
 mkdir -p "$CURVE_DIR" 2>/dev/null

@@ -53,32 +53,48 @@ if [ -x "$MODPATH/tools/horae_crypt" ]; then
     echo "[horae_policy] 加密自检: $RESULT" >> /data/adb/horae_policy/install.log
 fi
 
-# 4. 初始化充电温控自定义表到 /data/oplus_lib/（并记录资源所有权，卸载仅清理本模块创建的文件）
-mkdir -p /data/oplus_lib 2>/dev/null
+# 4. 迁移旧版 /data/oplus_lib 充电曲线至 /data/adb/horae_policy/curves/ 并安全关闭旧版 ptrace 注入机制
+CURVE_DIR="/data/adb/horae_policy/curves"
 OWN_LIST="/data/adb/horae_policy/ownership.list"
-touch "$OWN_LIST" 2>/dev/null
-for _chg_name in charging_thermal_config_default.txt charging_hyper_mode_config.txt; do
-    if [ ! -f "/data/oplus_lib/$_chg_name" ]; then
-        _chg_src=""
-        if [ -f "/odm/firmware/fastchg/$_chg_name" ]; then
-            _chg_src="/odm/firmware/fastchg/$_chg_name"
-        else
-            for f in /odm/firmware/fastchg/*/"$_chg_name"; do
-                if [ -f "$f" ]; then
-                    _chg_src="$f"
-                    break
-                fi
-            done
+mkdir -p "$CURVE_DIR" /data/adb/horae_policy 2>/dev/null
+for _chg_name in charging_hyper_mode_config.txt charging_thermal_config_default.txt; do
+    if [ -f "/data/oplus_lib/$_chg_name" ]; then
+        if [ ! -f "$CURVE_DIR/$_chg_name" ]; then
+            ui_print "- 迁移旧版 $_chg_name 至 /data/adb/horae_policy/curves/..."
+            cp -f "/data/oplus_lib/$_chg_name" "$CURVE_DIR/$_chg_name"
+            chmod 0644 "$CURVE_DIR/$_chg_name"
         fi
-        if [ -n "$_chg_src" ]; then
-            ui_print "- 复制官方 $_chg_name 到 /data/oplus_lib/..."
-            cp -f "$_chg_src" "/data/oplus_lib/$_chg_name"
-            chmod 0644 "/data/oplus_lib/$_chg_name"
-            chcon u:object_r:oplus_lib_file:s0 "/data/oplus_lib/$_chg_name" 2>/dev/null
-            grep -qxF "/data/oplus_lib/$_chg_name" "$OWN_LIST" 2>/dev/null || echo "/data/oplus_lib/$_chg_name" >> "$OWN_LIST"
+        if [ -f "$OWN_LIST" ] && grep -qxF "/data/oplus_lib/$_chg_name" "$OWN_LIST" 2>/dev/null; then
+            rm -f "/data/oplus_lib/$_chg_name" 2>/dev/null
         fi
     fi
 done
+if [ ! -f "$CURVE_DIR/charging_hyper_mode_config.txt" ]; then
+    _chg_src=""
+    for _cname in charging_hyper_mode_config.txt charging_thermal_config_default.txt; do
+        if [ -f "/odm/firmware/fastchg/$_cname" ]; then
+            _chg_src="/odm/firmware/fastchg/$_cname"
+            break
+        fi
+        for f in /odm/firmware/fastchg/*/"$_cname"; do
+            if [ -f "$f" ]; then
+                _chg_src="$f"
+                break 2
+            fi
+        done
+    done
+    if [ -n "$_chg_src" ]; then
+        ui_print "- 初始化官方极速充电曲线至 /data/adb/horae_policy/curves/..."
+        cp -f "$_chg_src" "$CURVE_DIR/charging_hyper_mode_config.txt"
+        chmod 0644 "$CURVE_DIR/charging_hyper_mode_config.txt"
+    fi
+fi
+touch /data/adb/horae_policy/chg_disabled 2>/dev/null
+_OLD_CHG_PID=$(pgrep -f "vendor\.oplus\.hardware\.charger.*service" 2>/dev/null | head -n 1)
+if [ -n "$_OLD_CHG_PID" ] && grep -q "chg_hook" "/proc/$_OLD_CHG_PID/maps" 2>/dev/null; then
+    ui_print "- 安全关闭旧版充电 HAL 注入，重启原厂充电服务..."
+    kill "$_OLD_CHG_PID" 2>/dev/null
+fi
 
 ui_print "- 卸载本模块时将自动清除覆盖层并还原原厂温控配置"
 ui_print "- 安装完成，正在跳转 QQ 交流群: 1098137020 ..."

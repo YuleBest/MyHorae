@@ -150,10 +150,13 @@ svooc_extract_curve_proto() {
             if (h > 50) h = 50
             if (t <= last_t) next
             if (n >= 24) next
+            item = t ":" ma ":" h
+            next_len = length(out) + (out != "" ? 1 : 0) + length(item)
+            if (next_len > 360) next
             last_t = t
             n++
             if (out != "") out = out ","
-            out = out t ":" ma ":" h
+            out = out item
         }
         END { printf "%s", out }
     ' "$_cfile" 2>/dev/null
