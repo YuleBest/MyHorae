@@ -2758,7 +2758,12 @@ function chgRenderChart() {
   }
 
   const isCpProto = (sec.name === 'SVOOC' || sec.name === 'VOOC' || sec.name === 'PPS' || sec.name === 'UFCS');
-  parts.push(`<text x="${pad.l}" y="${pad.t - 10}" text-anchor="start" fill="var(--md-on-surface-variant)" font-size="10.5">${isCpProto ? '纵轴: 电荷泵输入电流 (入电池约×2)' : '纵轴: 充电电流上限 (A)'}</text>`);
+  const axisHintEl = $('chgChartAxisHint');
+  if (axisHintEl) {
+    axisHintEl.innerHTML = isCpProto
+      ? '曲线纵轴为 <b>电荷泵输入电流 (ibus)</b>：单电芯 2:1 降压时，<b>入电池电流 ≈ 设定值 × 2</b>（例：3.5A 档 ≈ 6.5A 入电池）'
+      : '曲线纵轴为 <b>有线充电电流上限 (A)</b>';
+  }
 
   parts.push(`<g clip-path="url(#chgPlotClip)">`);
   const svLiveT = chgGetLiveShellTempDeci(chgLastStatus);
@@ -2805,12 +2810,12 @@ function chgRenderChart() {
   if (hasLiveT) {
     if (chartLiveT < minT) {
       parts.push(`<line x1="${pad.l + 1}" y1="${pad.t}" x2="${pad.l + 1}" y2="${H - pad.b}" stroke="var(--chg-ok)" stroke-width="2" stroke-dasharray="3,3"/>`);
-      parts.push(`<text x="${W - pad.r}" y="${pad.t - 10}" text-anchor="end" fill="var(--chg-ok)" font-size="11" font-weight="700">◀ ${liveLblPrefix} ${(chartLiveT / 10).toFixed(1)}℃ (满速档)</text>`);
+      parts.push(`<text x="${W - pad.r}" y="${pad.t - 10}" text-anchor="end" fill="var(--chg-ok)" font-size="12.5" font-weight="700">◀ ${liveLblPrefix} ${(chartLiveT / 10).toFixed(1)}℃ (满速档)</text>`);
     } else if (chartLiveT > maxT) {
       parts.push(`<line x1="${W - pad.r - 1}" y1="${pad.t}" x2="${W - pad.r - 1}" y2="${H - pad.b}" stroke="var(--md-error)" stroke-width="2" stroke-dasharray="3,3"/>`);
-      parts.push(`<text x="${W - pad.r}" y="${pad.t - 10}" text-anchor="end" fill="var(--md-error)" font-size="11" font-weight="700">${liveLblPrefix} ${(chartLiveT / 10).toFixed(1)}℃ ▶</text>`);
+      parts.push(`<text x="${W - pad.r}" y="${pad.t - 10}" text-anchor="end" fill="var(--md-error)" font-size="12.5" font-weight="700">${liveLblPrefix} ${(chartLiveT / 10).toFixed(1)}℃ ▶</text>`);
     } else {
-      parts.push(`<text x="${W - pad.r}" y="${pad.t - 10}" text-anchor="end" fill="var(--chg-ok)" font-size="11" font-weight="700">${liveLblPrefix} ${(chartLiveT / 10).toFixed(1)}℃</text>`);
+      parts.push(`<text x="${W - pad.r}" y="${pad.t - 10}" text-anchor="end" fill="var(--chg-ok)" font-size="12.5" font-weight="700">${liveLblPrefix} ${(chartLiveT / 10).toFixed(1)}℃</text>`);
     }
   }
 
@@ -2961,6 +2966,7 @@ function chgRenderNodePanel() {
     return;
   }
 
+  const isCpProto = (sec.name === 'SVOOC' || sec.name === 'VOOC' || sec.name === 'PPS' || sec.name === 'UFCS');
   panel.innerHTML = `
     <div class="node-panel-head">
       <span>${sec.name} 温控列表 (${sec.rows.length} 档)</span>
@@ -2972,7 +2978,7 @@ function chgRenderNodePanel() {
     <div class="chg-lvl-hdr">
       <span>#</span>
       <span>温度 (℃)</span>
-      <span>限流 (mA)</span>
+      <span>${isCpProto ? '输入限流 (mA)' : '限流 (mA)'}</span>
       <span>滞回</span>
       <span></span>
     </div>
