@@ -2259,7 +2259,7 @@ function chgRenderVoters(s) {
         diagCls = 'warn';
       } else if (apC > 0 && apC <= eff) {
         if (Number(s.sv_ready) === 1 && Number(s.sv_en) === 1) {
-          diagText = '内核阶梯接管 ' + (apC / 10).toFixed(1) + 'A';
+          diagText = (Number(s.sv_vp_ok) === 1 ? '内核曲线直控 ' : '内核阶梯接管 ') + (apC / 10).toFixed(1) + 'A';
           diagCls = 'ok';
         } else {
           diagText = '受限于上层温控 ' + (apC / 10).toFixed(1) + 'A';
@@ -2761,7 +2761,7 @@ function chgRenderChart() {
   const axisHintEl = $('chgChartAxisHint');
   if (axisHintEl) {
     axisHintEl.innerHTML = isCpProto
-      ? '曲线纵轴为 <b>电荷泵输入电流 (ibus)</b>：单电芯 2:1 降压时，<b>入电池电流 ≈ 设定值 × 2</b>（例：3.5A 档 ≈ 6.5A 入电池）'
+      ? '曲线纵轴为 <b>电荷泵输入电流 (ibus)</b>：2:1 降压时<b>入电池电流 ≈ 设定值 × 2</b>（例：3.5A 档 ≈ 6.5A 入电池；1:1 直充约 × 1）'
       : '曲线纵轴为 <b>有线充电电流上限 (A)</b>';
   }
 
@@ -3516,7 +3516,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
     throw new Error('阶梯格式错误（壳温单位 0.1°C），示例: 405:22,415:18,425:15,435:12');
   }
   if ([hold, hyst, slope, safeT, battT, stopSoc, apMax].some(v => isNaN(v))) {
-    throw new Error('请填写完整的探进参数');
+    throw new Error('请填写完整的安全截止参数');
   }
   // 与内核 clamp 边界保持一致，超界直接拦下而不是让它静默截断后与 UI 显示不一致
   const svRangeErrs = [];

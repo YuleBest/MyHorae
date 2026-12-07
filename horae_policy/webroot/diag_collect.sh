@@ -212,6 +212,8 @@ _PPS_ING=$(read_node /sys/class/oplus_chg/battery/ppschg_ing)
     fi
     echo "--- dmesg svooc_tune hook registration ---"
     dmesg 2>/dev/null | grep -i 'svooc_tune:' | tail -n 30 || echo "<none>"
+    echo "--- kallsyms (voocphy / fastchg / strategy) ---"
+    grep -iE 'voocphy.*set_fastchg|fastchg_curr|cgcl_strategy|puc[0-9]?_strategy|oplus_chglib_get_shell_temp' /proc/kallsyms 2>/dev/null | head -n 40 || echo "<none>"
     if [ -r /sys/kernel/debug/kprobes/list ]; then
         echo "--- debugfs kprobes/list (oplus/cgcl/puc/vote/thermal) ---"
         grep -iE 'oplus|cgcl|puc|vote|vooc|chg|thermal_zone_get_temp' /sys/kernel/debug/kprobes/list 2>/dev/null | head -n 30 || echo "<none>"
@@ -278,6 +280,7 @@ fi
 sec "6. CHARGING, THERMAL & VOTABLE SNAPSHOT"
 {
     echo "--- /sys/class/power_supply/battery ---"
+    printf 'proc/shell-temp = %s\n' "$(read_node "/proc/shell-temp")"
     for _n in status capacity voltage_now current_now temp charge_type; do
         printf 'battery/%s = %s\n' "$_n" "$(read_node "/sys/class/power_supply/battery/$_n")"
     done
@@ -303,6 +306,8 @@ sec "7. PERSISTENCE, OWNERSHIP & OPLUS_LIB"
 {
     echo "--- $STATE_DIR ---"
     ls -la "$STATE_DIR" 2>/dev/null || echo "<missing>"
+    echo "--- $STATE_DIR/curves ---"
+    ls -la "$STATE_DIR/curves" 2>/dev/null || echo "<missing>"
     echo "--- svooc_tune.conf ---"
     [ -f "$STATE_DIR/svooc_tune.conf" ] && cat "$STATE_DIR/svooc_tune.conf" 2>/dev/null || echo "<missing>"
     echo "--- ownership.list ---"
