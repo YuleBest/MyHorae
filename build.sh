@@ -14,8 +14,9 @@ if [ "$BUILD_NATIVE" = "1" ]; then
   (cd chg_rust && cargo build --release)
   cp chg_rust/target/release/chg_inject   horae_policy/tools/chg_inject
   cp chg_rust/target/release/libchg_hook.so horae_policy/tools/libchg_hook.so
-  # 2) C: AES-128-CBC 配置加解密工具 (静态链接)
+  # 2) C: AES-128-CBC 配置加解密工具 & ELF 驱动预检工具
   ${CC:-aarch64-linux-musl-gcc} -O2 -static -o horae_policy/tools/horae_crypt horae_policy/tools/horae_crypt.c
+  ${CC:-aarch64-linux-musl-gcc} -O2 -static -o horae_policy/tools/ko_probe horae_policy/tools/ko_probe.c
 fi
 
 if [ -n "${KT:-}" ]; then
@@ -26,12 +27,12 @@ if [ -n "${KT:-}" ]; then
   chmod 0644 horae_policy/tools/svooc_tune.ko
 fi
 
-# 3) 打包模块 zip (zip 内容位于根目录, 不含 horae_crypt.c)
+# 3) 打包模块 zip (zip 内容位于根目录, 不含 C 源码)
 OUT="Horae温控策略自定义_${VER}.zip"
 python3 - "$OUT" <<'EOF'
 import os, sys, zipfile
 out = sys.argv[1]
-skip = {'tools/horae_crypt.c'}
+skip = {'tools/horae_crypt.c', 'tools/ko_probe.c'}
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     for root, _, fs in os.walk('horae_policy'):
         for f in fs:

@@ -292,7 +292,7 @@ jobs:
         run: |
           rm -rf stage_mod
           cp -a horae_policy stage_mod
-          rm -f stage_mod/tools/horae_crypt.c
+          rm -f stage_mod/tools/horae_crypt.c stage_mod/tools/ko_probe.c
           mkdir -p stage_mod/tools/ko
           for d in collected_ko/svooc_tune-*; do
             [ -d "$d" ] || continue
@@ -348,7 +348,7 @@ jobs:
             exit 1
           fi
           echo "=== 3. Verify required binaries, split assets & no leaked C source ==="
-          for req in stage_mod/tools/horae_crypt stage_mod/tools/chg_inject stage_mod/tools/libchg_hook.so stage_mod/webroot/index.html stage_mod/webroot/assets/styles.css stage_mod/webroot/assets/app.js stage_mod/webroot/diag_collect.sh stage_mod/webroot/features/charge_curve.sh stage_mod/webroot/features/svooc.sh stage_mod/webroot/features/mtk_other.sh stage_mod/webroot/features/status.sh; do
+          for req in stage_mod/tools/horae_crypt stage_mod/tools/ko_probe stage_mod/tools/chg_inject stage_mod/tools/libchg_hook.so stage_mod/webroot/index.html stage_mod/webroot/assets/styles.css stage_mod/webroot/assets/app.js stage_mod/webroot/diag_collect.sh stage_mod/webroot/features/charge_curve.sh stage_mod/webroot/features/svooc.sh stage_mod/webroot/features/mtk_other.sh stage_mod/webroot/features/status.sh; do
             [ -s "$req" ] || { echo "ERROR: missing $req" >&2; exit 1; }
           done
           if find stage_mod -name '*.c' | grep -q .; then

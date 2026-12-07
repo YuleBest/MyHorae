@@ -30,6 +30,30 @@ svooc_insmod_auto() {
     _TRY_FILE="$SVOOC_STATE_DIR/ko_trying"
     _BAD_FILE="$SVOOC_STATE_DIR/ko_bad.list"
     _GOOD_FILE="$SVOOC_STATE_DIR/ko_good"
+    _MANIFEST="$SVOOC_STATE_DIR/ko_manifest.conf"
+
+    # 预检清单门禁：OTA 升级驱动变更时自动重算；未通过安全匹配校验则拒绝加载 .ko
+    if [ -f "$_MANIFEST" ]; then
+        _m_blocked=$(sed -n 's/^KO_BLOCKED=//p' "$_MANIFEST" 2>/dev/null | head -n 1 | tr -d '\r')
+        _m_path=$(sed -n 's/^KO_PATH=//p' "$_MANIFEST" 2>/dev/null | head -n 1 | tr -d '\r')
+        _m_sha=$(sed -n 's/^KO_SHA256=//p' "$_MANIFEST" 2>/dev/null | head -n 1 | tr -d '\r')
+        if [ -n "$_m_path" ] && [ -r "$_m_path" ] && [ -x "$MODDIR/tools/ko_probe" ]; then
+            _cur_sha=$(sha256sum "$_m_path" 2>/dev/null | awk '{print $1}')
+            if [ -n "$_cur_sha" ] && [ "$_cur_sha" != "$_m_sha" ]; then
+                _p_out=$("$MODDIR/tools/ko_probe" "$_m_path" 2>&1)
+                _p_rc=$?
+                {
+                    printf '%s\n' "$_p_out"
+                    printf 'KO_SHA256=%s\n' "$_cur_sha"
+                    printf 'KO_BLOCKED=%d\n' "$([ "$_p_rc" -eq 0 ] && echo 0 || echo 1)"
+                } > "$_MANIFEST" 2>/dev/null
+                _m_blocked=$([ "$_p_rc" -eq 0 ] && echo 0 || echo 1)
+            fi
+        fi
+        if [ "$_m_blocked" = "1" ]; then
+            return 1
+        fi
+    fi
 
     # 防卡米熔断：若上次 insmod 触发内核重启导致 ko_trying 残留，永久拉黑该 .ko（绑定当前内核版本）
     if [ -f "$_TRY_FILE" ]; then
