@@ -302,6 +302,8 @@ cmd_sys_wallpaper() {
         _SRC="/data/system/users/0/wallpaper"
     elif [ -s /data/system/users/0/wallpaper_orig ]; then
         _SRC="/data/system/users/0/wallpaper_orig"
+    elif [ -s /data/system/users/0/wallpaper_screenshot.png ]; then
+        _SRC="/data/system/users/0/wallpaper_screenshot.png"
     fi
     if [ -z "$_SRC" ]; then
         echo "NONE"
