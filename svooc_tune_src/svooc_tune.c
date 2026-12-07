@@ -1077,8 +1077,8 @@ static int calc_chan_delta_ma(int real_temp, int slope_min, int target_temp,
 
 		if (drop > -100)
 			drop = -100;
-		if (drop < -500)
-			drop = -500;
+		if (drop < -400)
+			drop = -400;
 		return drop;
 	} else {
 		int rise = (err * kp_up) / 10;
@@ -1173,11 +1173,11 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 
 	prof = clamp(g_active_cfg.pid_profile, 0, 2);
 	if (prof == 0) {
-		kp_dn = 280; kp_up = 80;
+		kp_dn = 200; kp_up = 80;
 	} else if (prof == 2) {
-		kp_dn = 200; kp_up = 150;
+		kp_dn = 140; kp_up = 150;
 	} else {
-		kp_dn = 240; kp_up = 110;
+		kp_dn = 160; kp_up = 110;
 	}
 
 	cold_zone = has_shell ? ((tgt_shell - raw_stemp) >= 20 && (tgt_batt - btemp) >= 20) :
@@ -1240,8 +1240,10 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		fas_limit_reason = LIMIT_EXT_HEAT;
 	}
 
-	/* 7. 中温软着陆锚定（接近目标且高于辨识平衡点时，温和向 fas_ieq_ma 靠拢防过冲） */
+	/* 7. 中温软着陆锚定（仅使用 60s 内新鲜学习到的 fas_ieq_ma，防陈旧低值拖慢恢复爬坡） */
 	if (!cold_zone && delta > 0 && fas_ieq_ma >= 800 &&
+	    fas_last_ieq_ns != 0 && now_ns >= fas_last_ieq_ns &&
+	    (now_ns - fas_last_ieq_ns) < 60000000000ULL &&
 	    fas_out_ma >= fas_ieq_ma + 400 && dom_slope >= 4) {
 		delta = 0;
 	}
@@ -2192,7 +2194,9 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		}
 		atomic_set(&g_vp_canary, 1);
 	}
-	rd_u32_checked(chip + (unsigned long)g_voocphy.off_max, &cur_max);
+	if (!rd_u32_checked(chip + (unsigned long)g_voocphy.off_max, &cur_max) ||
+	    cur_max > 150)
+		return 0;
 
 	/*
 	 * 严守原厂电压阶梯曲线 cur_max (fastchg_curv2)：
