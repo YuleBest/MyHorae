@@ -611,8 +611,8 @@ static struct tune_cfg g_active_cfg = {
 	.probe_hold_s = 12,
 	.hyst_temp = 4,
 	.max_slope = 15,
-	.max_safe_temp = 445,
-	.batt_max_temp = 480,
+	.max_safe_temp = 470,
+	.batt_max_temp = 470,
 	.cool_hyst = 30,
 	.stop_soc = 80,
 };
@@ -643,13 +643,13 @@ static int max_slope = 15;
 module_param(max_slope, int, 0644);
 MODULE_PARM_DESC(max_slope, "max allowed shell_temp slope (0.1C/min) to probe up");
 
-static int max_safe_temp = 445;
+static int max_safe_temp = 470;
 module_param(max_safe_temp, int, 0644);
-MODULE_PARM_DESC(max_safe_temp, "fallback to stock when target temp >= max_safe_temp (0.1C)");
+MODULE_PARM_DESC(max_safe_temp, "fallback to stock when target temp >= max_safe_temp (0.1C, default 470)");
 
-static int batt_max_temp = 480;
+static int batt_max_temp = 470;
 module_param(batt_max_temp, int, 0644);
-MODULE_PARM_DESC(batt_max_temp, "fallback to stock when real batt_temp >= batt_max_temp (0.1C)");
+MODULE_PARM_DESC(batt_max_temp, "fallback to stock when real batt_temp >= batt_max_temp (0.1C, default 470)");
 
 static int cool_hyst = 30;
 module_param(cool_hyst, int, 0644);
@@ -659,9 +659,9 @@ static int stop_soc = 80;
 module_param(stop_soc, int, 0644);
 MODULE_PARM_DESC(stop_soc, "stop takeover when battery SOC >= stop_soc (1..100, default 80)");
 
-static int ap_max_temp = 620;
+static int ap_max_temp = 680;
 module_param(ap_max_temp, int, 0644);
-MODULE_PARM_DESC(ap_max_temp, "ap_ntc spoof ceiling in 0.1C (default 620 = 62.0C, 0 = disabled)");
+MODULE_PARM_DESC(ap_max_temp, "ap_ntc spoof ceiling in 0.1C (default 680 = 68.0C, 0 = disabled)");
 
 static bool bypass_led_on;
 module_param(bypass_led_on, bool, 0644);
