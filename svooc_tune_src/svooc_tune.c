@@ -809,7 +809,11 @@ static void psy_poll_fn(struct work_struct *work)
 	atomic_set(&g_cached_charging, charging ? 1 : 0);
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
 
-	if (got_temp) {
+	if (!charging) {
+		atomic_set(&sm_stemp_latched, 0);
+		atomic_set(&sm_btemp_latched, 0);
+		atomic_set(&g_cached_shell_temp, 0);
+	} else if (got_temp) {
 		int st = atomic_read(&g_cached_shell_temp);
 		int bt = atomic_read(&g_cached_btemp);
 

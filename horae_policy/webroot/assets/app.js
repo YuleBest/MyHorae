@@ -3757,9 +3757,16 @@ async function chgSaveAndReload() {
   }
   chgSetBusy(true);
   try {
-    const text = chgSerializeVisualToText();
-    const b64 = chgToBase64(text);
-    await chgKsuExec(`sh "${CHG_CTL}" save "${chgCurrentFile}" "${b64}"`);
+    const hasValidCurve = Array.isArray(chgParsedSections) &&
+      chgParsedSections.some(s => s && Array.isArray(s.rows) && s.rows.length > 0);
+    if (hasValidCurve) {
+      const text = chgSerializeVisualToText();
+      if (!text || !text.trim()) {
+        throw new Error('曲线序列化结果为空，已中止写入');
+      }
+      const b64 = chgToBase64(text);
+      await chgKsuExec(`sh "${CHG_CTL}" save "${chgCurrentFile}" "${b64}"`);
+    }
 
     const mtkSw = $('mtkChgDisableSwitch');
     if (mtkSw && !mtkSw.disabled && chgLastStatus && chgLastStatus.mtk_supported) {
@@ -3975,7 +3982,7 @@ async function lgSyncSystemWallpaper(silent) {
         localStorage.setItem(LG_WALL_MODE_KEY, 'system');
       } catch (_) {}
       lgApplyWallpaper(url, 'system');
-      const hasSavedHue = (() => { try { return !!localStorage.getItem('horae_hue'); } catch (_) { return false; } })();
+      const hasSavedHue = (() => { try { return !!localStorage.getItem('horae_monet_hue'); } catch (_) { return false; } })();
       if (!silent || !hasSavedHue) lgExtractHueFromUrl(url);
       if (!silent && typeof toast === 'function') toast('已同步系统桌面壁纸');
       return true;
