@@ -216,19 +216,19 @@ cmd_svooc_tune_reload() {
     CFG_CURVE=""
     CFG_PUC_CURVE=""
     PROBE_HOLD_S=12
-    HYST_TEMP=4
+    HYST_TEMP=10
     MAX_SLOPE=15
     MAX_SAFE_TEMP=470
-    BATT_MAX_TEMP=470
-    COOL_HYST=15
+    BATT_MAX_TEMP=480
+    COOL_HYST=10
     STOP_SOC=80
-    AP_MAX_TEMP=680
-    BYPASS_LED=0
+    AP_MAX_TEMP=700
+    BYPASS_LED=1
     BYPASS_SMART=1
     BYPASS_FULL=1
     CTRL_MODE=1
-    TARGET_TEMP=425
-    PID_PROFILE=1
+    TARGET_TEMP=440
+    PID_PROFILE=2
     PROTO_MODE=0
     if [ -f "$SVOOC_CONF" ]; then
         load_svooc_conf
@@ -237,19 +237,19 @@ cmd_svooc_tune_reload() {
 ENABLE=0
 CFG_STEPS="405:22,415:18,425:15,435:12"
 PROBE_HOLD_S=12
-HYST_TEMP=4
+HYST_TEMP=10
 MAX_SLOPE=15
 MAX_SAFE_TEMP=470
-BATT_MAX_TEMP=470
-COOL_HYST=15
+BATT_MAX_TEMP=480
+COOL_HYST=10
 STOP_SOC=80
-AP_MAX_TEMP=680
-BYPASS_LED=0
+AP_MAX_TEMP=700
+BYPASS_LED=1
 BYPASS_SMART=1
 BYPASS_FULL=1
 CTRL_MODE=1
-TARGET_TEMP=425
-PID_PROFILE=1
+TARGET_TEMP=440
+PID_PROFILE=2
 PROTO_MODE=0
 EOF
     fi
@@ -329,19 +329,19 @@ cmd_svooc_tune_apply() {
     _EN="${2:-1}"
     _STEPS="${3:-405:22,415:18,425:15,435:12}"
     _HOLD="${4:-12}"
-    _HYST="${5:-4}"
+    _HYST="${5:-10}"
     _SLOPE="${6:-15}"
     _SAFE="${7:-470}"
-    _BTEMP="${8:-470}"
+    _BTEMP="${8:-480}"
     _SOC="${9:-80}"
-    _AP="${10:-680}"
-    _LED="${11:-0}"
+    _AP="${10:-700}"
+    _LED="${11:-1}"
     _SMART="${12:-1}"
     _FULL="${13:-1}"
-    _COOL="${14:-15}"
+    _COOL="${14:-10}"
     _MODE="${15:-1}"
-    _TARGET="${16:-425}"
-    _PROF="${17:-1}"
+    _TARGET="${16:-440}"
+    _PROF="${17:-2}"
     _PMODE="${18:-0}"
     echo "$_EN" | grep -qE '^[01]$' || { echo "ERR: invalid enable"; exit 1; }
     echo "$_LED" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_led"; exit 1; }

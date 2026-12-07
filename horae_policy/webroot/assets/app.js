@@ -2195,6 +2195,16 @@ function chgRenderMetrics() {
 
   const socEl = $('chgMSoc');
   if (socEl) socEl.textContent = Number.isFinite(soc) && soc >= 0 ? (soc + '%') : '--%';
+  const chipSocEl = $('chgMChipSoc');
+  if (chipSocEl) {
+    const chipSoc = chgLastStatus.chip_soc !== undefined ? Number(chgLastStatus.chip_soc) : -1;
+    if (Number.isFinite(chipSoc) && chipSoc >= 0) {
+      chipSocEl.textContent = '真实 ' + chipSoc + '%';
+      chipSocEl.style.display = 'block';
+    } else {
+      chipSocEl.style.display = 'none';
+    }
+  }
   const vbatEl = $('chgMVbat');
   if (vbatEl) vbatEl.textContent = vbat > 0 ? ((vbat / 1000).toFixed(2) + ' V') : '-- V';
 
@@ -2489,10 +2499,11 @@ async function chgRefreshStatus() {
         if (!hasKo && !loaded) {
           svSub.textContent = '当前内核版本未找到匹配的 svooc_tune.ko';
         } else if (Number(s.sv_vp_ok) === 1) {
+          const modeTxt = Number(s.sv_mode) === 0 ? '探进模式(功率优先)' : 'FAS(温度优先)';
           const cur = (loaded && en && ready && Number(s.usb_online) > 0 && Number(s.sv_out) > 0)
             ? ` · 壳温 ${(chgGetLiveShellTempDeci(s)/10).toFixed(1)}°C → ${(Number(s.sv_out)/10).toFixed(1)}A`
             : '';
-          svSub.textContent = `voocphy 曲线直控已就绪 · /data/adb/horae_policy/curves/${cur}`;
+          svSub.textContent = `voocphy 直控已就绪 · ${modeTxt}${cur}`;
         } else {
           const isMa = Number(s.sv_max) > 100;
           const unit = isMa ? 'mA' : '档';
@@ -2543,10 +2554,10 @@ async function chgRefreshStatus() {
           if ($('svTargetTempSlider')) $('svTargetTempSlider').value = v;
         }
         if ($('svPidProfileSelect') && s.sv_pid_prof !== undefined) {
-          $('svPidProfileSelect').value = String(Math.max(0, Math.min(2, Number(s.sv_pid_prof) || 0)));
+          svSetPidProfile(s.sv_pid_prof, false);
         }
         if ($('svProtoModeSelect') && s.sv_proto !== undefined) {
-          $('svProtoModeSelect').value = String(Math.max(0, Math.min(4, Number(s.sv_proto) || 0)));
+          svSetProtoMode(s.sv_proto, false);
         }
       }
       const fasTel = $('svFasTelemetry');
@@ -2565,6 +2576,19 @@ async function chgRefreshStatus() {
           fasTel.textContent = `${chTag} · 温升 ${Number(sl) > 0 ? '+' : ''}${sl}°C/分 · 功率 ${pw}W${rsnTxt}${ext}`;
         } else {
           fasTel.textContent = `${chTag} · 自动屏蔽外部软限流（严格保留旁路充电与红线）`;
+        }
+      }
+      const probeTel = $('svProbeTelemetry');
+      if (probeTel) {
+        const isProbe = Number(s.sv_mode) === 0;
+        if (loaded && en && isProbe && Number(s.usb_online) > 0) {
+          const idxNum = Number(s.sv_idx);
+          const stepTxt = idxNum >= 0 ? `第 ${idxNum + 1} 档` : '待机';
+          const sl = (Number(s.sv_slope_now || 0) / 10).toFixed(1);
+          const outA = Number(s.sv_out) > 0 ? `${(Number(s.sv_out) / 10).toFixed(1)}A` : '--';
+          probeTel.textContent = `探进运行中 · ${stepTxt} · 温升 ${Number(sl) > 0 ? '+' : ''}${sl}°C/分 · 目标 ${outA}`;
+        } else {
+          probeTel.textContent = '探进待机 · 低温段优先拉满硬件/电压上限，升温逐档回落，降温企稳后自动试探升档';
         }
       }
     }
@@ -3543,12 +3567,9 @@ function svSetCtrlMode(mode, userAction) {
   if (btnFas) btnFas.classList.toggle('active', m === 1);
   if (btnCurve) btnCurve.classList.toggle('active', m === 0);
   const fasBox = $('svFasBox');
-  const curveBox = $('svCurveBox');
+  const probeBox = $('svProbeBox');
   if (fasBox) fasBox.style.display = m === 1 ? 'flex' : 'none';
-  if (curveBox) curveBox.style.display = m === 0 ? 'flex' : 'none';
-  if (m === 0 && typeof chgRenderChart === 'function') {
-    chgRenderChart();
-  }
+  if (probeBox) probeBox.style.display = m === 0 ? 'flex' : 'none';
   if (userAction) {
     _svTuneUserEditing = true;
     chgMarkPending();
@@ -3558,6 +3579,55 @@ function svSetCtrlMode(mode, userAction) {
 function svOnModeChange() {
   const sel = $('svCtrlModeSelect');
   svSetCtrlMode(sel ? sel.value : 1, false);
+}
+
+function svSetPidProfile(prof, userAction) {
+  const p = Math.max(0, Math.min(2, Number(prof) || 0));
+  const inp = $('svPidProfileSelect');
+  if (inp) inp.value = String(p);
+  for (let i = 0; i <= 2; i++) {
+    const b = $('svBtnProf' + i);
+    if (b) b.classList.toggle('active', i === p);
+  }
+  if (userAction) {
+    _svTuneUserEditing = true;
+    chgMarkPending();
+  }
+}
+
+const SV_PROTO_SHORT_LABELS = ['协议: 原厂', '禁用 UFCS', '仅 SVOOC', '仅 PPS', '仅 UFCS'];
+
+function svToggleProtoMenu(ev) {
+  if (ev) ev.stopPropagation();
+  const dd = $('svProtoDd');
+  if (dd) dd.classList.toggle('open');
+}
+
+document.addEventListener('click', (ev) => {
+  const dd = $('svProtoDd');
+  if (dd && dd.classList.contains('open') && !dd.contains(ev.target)) {
+    dd.classList.remove('open');
+  }
+});
+
+function svSetProtoMode(mode, userAction) {
+  const m = Math.max(0, Math.min(4, Number(mode) || 0));
+  const inp = $('svProtoModeSelect');
+  if (inp) inp.value = String(m);
+  for (let i = 0; i <= 4; i++) {
+    const b = $('svBtnProto' + i);
+    if (b) b.classList.toggle('active', i === m);
+  }
+  const lbl = $('svProtoDdLabel');
+  if (lbl) lbl.textContent = SV_PROTO_SHORT_LABELS[m] || '协议: 原厂';
+  const btn = $('svProtoDdBtn');
+  if (btn) btn.classList.toggle('is-custom', m !== 0);
+  const dd = $('svProtoDd');
+  if (dd) dd.classList.remove('open');
+  if (userAction) {
+    _svTuneUserEditing = true;
+    chgMarkPending();
+  }
 }
 
 async function svoocTuneToggle(checked) {

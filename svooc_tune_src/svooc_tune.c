@@ -833,15 +833,15 @@ static struct tune_cfg g_active_cfg = {
 		{ .temp_max = 435, .level = 12 },
 	},
 	.probe_hold_s = 12,
-	.hyst_temp = 4,
+	.hyst_temp = 10,
 	.max_slope = 15,
 	.max_safe_temp = 470,
-	.batt_max_temp = 470,
-	.cool_hyst = 15,
+	.batt_max_temp = 480,
+	.cool_hyst = 10,
 	.stop_soc = 80,
 	.ctrl_mode = 1,
-	.target_temp = 425,
-	.pid_profile = 1,
+	.target_temp = 440,
+	.pid_profile = 2,
 };
 
 static bool enable;
@@ -862,9 +862,9 @@ static int probe_hold_s = 12;
 module_param(probe_hold_s, int, 0644);
 MODULE_PARM_DESC(probe_hold_s, "seconds to hold before probing higher level");
 
-static int hyst_temp = 4;
+static int hyst_temp = 10;
 module_param(hyst_temp, int, 0644);
-MODULE_PARM_DESC(hyst_temp, "temperature hysteresis in 0.1C before probing up");
+MODULE_PARM_DESC(hyst_temp, "temperature hysteresis in 0.1C before probing up (default 10 = 1.0C)");
 
 static int max_slope = 15;
 module_param(max_slope, int, 0644);
@@ -874,25 +874,25 @@ static int max_safe_temp = 470;
 module_param(max_safe_temp, int, 0644);
 MODULE_PARM_DESC(max_safe_temp, "fallback to stock when target temp >= max_safe_temp (0.1C, default 470)");
 
-static int batt_max_temp = 470;
+static int batt_max_temp = 480;
 module_param(batt_max_temp, int, 0644);
-MODULE_PARM_DESC(batt_max_temp, "fallback to stock when real batt_temp >= batt_max_temp (0.1C, default 470)");
+MODULE_PARM_DESC(batt_max_temp, "fallback to stock when real batt_temp >= batt_max_temp (0.1C, default 480)");
 
-static int cool_hyst = 15;
+static int cool_hyst = 10;
 module_param(cool_hyst, int, 0644);
-MODULE_PARM_DESC(cool_hyst, "cooldown hysteresis in 0.1C after hitting max_safe_temp/batt_max_temp (default 15 = 1.5C, 0 = off)");
+MODULE_PARM_DESC(cool_hyst, "cooldown hysteresis in 0.1C after hitting max_safe_temp/batt_max_temp (default 10 = 1.0C, 0 = off)");
 
 static int stop_soc = 80;
 module_param(stop_soc, int, 0644);
 MODULE_PARM_DESC(stop_soc, "stop takeover when battery SOC >= stop_soc (1..100, default 80)");
 
-static int ap_max_temp = 680;
+static int ap_max_temp = 700;
 module_param(ap_max_temp, int, 0644);
-MODULE_PARM_DESC(ap_max_temp, "ap_ntc spoof ceiling in 0.1C (default 680 = 68.0C, 0 = disabled)");
+MODULE_PARM_DESC(ap_max_temp, "ap_ntc spoof ceiling in 0.1C (default 700 = 70.0C, 0 = disabled)");
 
-static bool bypass_led_on;
+static bool bypass_led_on = true;
 module_param(bypass_led_on, bool, 0644);
-MODULE_PARM_DESC(bypass_led_on, "ignore LED_ON_VOTER screen-on current throttling (default 0)");
+MODULE_PARM_DESC(bypass_led_on, "ignore LED_ON_VOTER screen-on current throttling (default 1)");
 
 static bool bypass_smart_chg = true;
 module_param(bypass_smart_chg, bool, 0644);
@@ -904,15 +904,15 @@ MODULE_PARM_DESC(bypass_full_limit, "conditionally relax voocphy full_limit when
 
 static int ctrl_mode = 1;
 module_param(ctrl_mode, int, 0644);
-MODULE_PARM_DESC(ctrl_mode, "0 = curve direct control, 1 = IPA/FAS closed-loop smooth thermal control (default 1)");
+MODULE_PARM_DESC(ctrl_mode, "0 = probing power-first mode, 1 = FAS thermal-first closed-loop control (default 1)");
 
-static int target_temp = 425;
+static int target_temp = 440;
 module_param(target_temp, int, 0644);
-MODULE_PARM_DESC(target_temp, "closed-loop target steady temperature in 0.1C (350..470, default 425 = 42.5C)");
+MODULE_PARM_DESC(target_temp, "closed-loop target steady temperature in 0.1C (350..470, default 440 = 44.0C)");
 
-static int pid_profile = 1;
+static int pid_profile = 2;
 module_param(pid_profile, int, 0644);
-MODULE_PARM_DESC(pid_profile, "closed-loop PID damping profile: 0=eco, 1=balanced (default), 2=turbo");
+MODULE_PARM_DESC(pid_profile, "closed-loop PID damping profile: 0=eco, 1=balanced, 2=turbo (default)");
 
 static int proto_mode;
 module_param(proto_mode, int, 0644);
@@ -1631,7 +1631,7 @@ static int parse_curve_str(const char *s, struct curve_tbl *out)
  *   pts[i].temp <= temp < pts[i+1].temp -> 处于第 i 档
  *   降温回升：temp <= pts[idx].temp - pts[idx].hyst -> 退回 idx - 1 档
  */
-static int eval_curve_locked(const struct curve_tbl *ct, int temp, int *idx_io)
+static int __maybe_unused eval_curve_locked(const struct curve_tbl *ct, int temp, int *idx_io)
 {
 	int idx = *idx_io;
 
@@ -1774,21 +1774,21 @@ static int status_get(char *buf, const struct kernel_param *kp)
 		cmode = g_active_cfg.ctrl_mode;
 		ttemp = g_active_cfg.target_temp;
 		pprof = g_active_cfg.pid_profile;
-		ready = (b->ready ||
-			 (voocphy_kp_ok && (cmode == 1 || g_svooc_curve.n_pts > 0)) ||
-			 (puc_kp_ok && (cmode == 1 || g_puc_curve.n_pts > 0 || g_ufcs_curve.n_pts > 0)))
-			? 1 : 0;
+		ready = (b->ready || voocphy_kp_ok || puc_kp_ok) ? 1 : 0;
 		min_l = b->min_level;
 		max_l = b->max_level;
 		smax = b->safe_temp_max;
 	}
-	if (puc_cur_idx >= 0 && vp_cur_idx < 0)
-		idx = puc_cur_idx;
-	else
-		idx = (voocphy_kp_ok && (cmode == 1 || g_svooc_curve.n_pts > 0)) ? vp_cur_idx : sm_cur_idx;
+	if (cmode == 0) {
+		idx = sm_cur_idx;
+		fslope = sm_last_slope;
+	} else {
+		idx = (puc_cur_idx >= 0 && vp_cur_idx < 0) ? puc_cur_idx :
+		      (voocphy_kp_ok ? vp_cur_idx : sm_cur_idx);
+		fslope = fas_slope;
+	}
 	ltemp = sm_last_temp;
 	lout = sm_last_out;
-	fslope = fas_slope;
 	fext = fas_ext_heat;
 	flimit = atomic_read(&g_safe_bypass) ? LIMIT_SAFE_BYPASS : fas_limit_reason;
 	fieq = fas_ieq_ma;
@@ -1854,6 +1854,80 @@ static int cgcl_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 	return 0;
 }
 
+/* 探进模式（功率优先）状态机：高温立即降档，降温满足滞回+稳态等待+斜率上限后试探升档（调用方需持有 tune_lock） */
+static int probe_eval_level_locked(u64 now_ns, int temp)
+{
+	int i;
+
+	if (sm_slope_ts_ns == 0) {
+		sm_slope_ts_ns = now_ns;
+		sm_slope_temp = temp;
+		sm_slope_ready = false;
+	} else {
+		u64 dt_s = (now_ns - sm_slope_ts_ns) / 1000000000ULL;
+
+		if (dt_s >= 15) {
+			sm_last_slope = (int)((temp - sm_slope_temp) * 60 / (s64)dt_s);
+			sm_slope_ready = true;
+			if (dt_s >= 30) {
+				sm_slope_ts_ns = now_ns;
+				sm_slope_temp = temp;
+			}
+		}
+	}
+
+	if (sm_cur_idx < 0 || sm_cur_idx >= g_active_cfg.n_steps) {
+		sm_cur_idx = g_active_cfg.n_steps - 1;
+		for (i = 0; i < g_active_cfg.n_steps; i++) {
+			if (temp <= g_active_cfg.steps[i].temp_max) {
+				sm_cur_idx = i;
+				break;
+			}
+		}
+		sm_hold_start_ns = now_ns;
+	} else {
+		while (sm_cur_idx < g_active_cfg.n_steps - 1 &&
+		       temp > g_active_cfg.steps[sm_cur_idx].temp_max) {
+			sm_cur_idx++;
+			sm_hold_start_ns = now_ns;
+		}
+		if (sm_cur_idx > 0) {
+			int up_thr = g_active_cfg.steps[sm_cur_idx - 1].temp_max -
+				     g_active_cfg.hyst_temp;
+			u64 held_s = (now_ns - sm_hold_start_ns) / 1000000000ULL;
+
+			if (temp <= up_thr &&
+			    held_s >= (u64)g_active_cfg.probe_hold_s &&
+			    sm_slope_ready &&
+			    sm_last_slope <= g_active_cfg.max_slope) {
+				sm_cur_idx--;
+				sm_hold_start_ns = now_ns;
+			}
+		}
+	}
+	return g_active_cfg.steps[sm_cur_idx].level;
+}
+
+static int probe_map_range(int lvl, int min_out, int max_out)
+{
+	int i, sv_min, sv_max;
+
+	if (max_out <= min_out || g_active_cfg.n_steps <= 0)
+		return max_out;
+	sv_min = g_active_cfg.steps[0].level;
+	sv_max = g_active_cfg.steps[0].level;
+	for (i = 1; i < g_active_cfg.n_steps; i++) {
+		if (g_active_cfg.steps[i].level < sv_min)
+			sv_min = g_active_cfg.steps[i].level;
+		if (g_active_cfg.steps[i].level > sv_max)
+			sv_max = g_active_cfg.steps[i].level;
+	}
+	if (sv_max > sv_min)
+		return clamp(min_out + (lvl - sv_min) * (max_out - min_out) / (sv_max - sv_min),
+			     min_out, max_out);
+	return max_out;
+}
+
 static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 			       struct strat_desc *sd, bool is_puc)
 {
@@ -1861,7 +1935,7 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 	unsigned long flags;
 	s32 shell_temp = 0;
 	u64 now_ns;
-	int out_lvl = -1, i, soc, btemp;
+	int out_lvl = -1, soc, btemp;
 
 	if (ret < 0 || !kaddr_valid(ctx->cgcl) || (ctx->cgcl & 7) ||
 	    !kaddr_valid(ctx->out_ptr) || (ctx->out_ptr & 3))
@@ -1941,71 +2015,9 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 		return 0;
 	}
 
-	if (sm_slope_ts_ns == 0) {
-		sm_slope_ts_ns = now_ns;
-		sm_slope_temp = shell_temp;
-		sm_slope_ready = false;
-	} else {
-		u64 dt_s = (now_ns - sm_slope_ts_ns) / 1000000000ULL;
-
-		if (dt_s >= 15) {
-			sm_last_slope = (int)((shell_temp - sm_slope_temp) * 60 / (s64)dt_s);
-			sm_slope_ready = true;
-			if (dt_s >= 30) {
-				sm_slope_ts_ns = now_ns;
-				sm_slope_temp = shell_temp;
-			}
-		}
-	}
-
-	if (sm_cur_idx < 0 || sm_cur_idx >= g_active_cfg.n_steps) {
-		sm_cur_idx = g_active_cfg.n_steps - 1;
-		for (i = 0; i < g_active_cfg.n_steps; i++) {
-			if (shell_temp <= g_active_cfg.steps[i].temp_max) {
-				sm_cur_idx = i;
-				break;
-			}
-		}
-		sm_hold_start_ns = now_ns;
-	} else {
-		while (sm_cur_idx < g_active_cfg.n_steps - 1 &&
-		       shell_temp > g_active_cfg.steps[sm_cur_idx].temp_max) {
-			sm_cur_idx++;
-			sm_hold_start_ns = now_ns;
-		}
-		if (sm_cur_idx > 0) {
-			int up_thr = g_active_cfg.steps[sm_cur_idx - 1].temp_max -
-				     g_active_cfg.hyst_temp;
-			u64 held_s = (now_ns - sm_hold_start_ns) / 1000000000ULL;
-
-			if (shell_temp <= up_thr &&
-			    held_s >= (u64)g_active_cfg.probe_hold_s &&
-			    sm_slope_ready &&
-			    sm_last_slope <= g_active_cfg.max_slope) {
-				sm_cur_idx--;
-				sm_hold_start_ns = now_ns;
-			}
-		}
-	}
-
-	out_lvl = g_active_cfg.steps[sm_cur_idx].level;
-	if (sd->bounds.max_level > 100) {
-		int sv_min = g_active_cfg.steps[0].level;
-		int sv_max = g_active_cfg.steps[0].level;
-
-		for (i = 1; i < g_active_cfg.n_steps; i++) {
-			if (g_active_cfg.steps[i].level < sv_min)
-				sv_min = g_active_cfg.steps[i].level;
-			if (g_active_cfg.steps[i].level > sv_max)
-				sv_max = g_active_cfg.steps[i].level;
-		}
-		if (sv_max > sv_min)
-			out_lvl = sd->bounds.min_level +
-				  (out_lvl - sv_min) * (sd->bounds.max_level - sd->bounds.min_level) /
-				  (sv_max - sv_min);
-		else
-			out_lvl = sd->bounds.max_level;
-	}
+	out_lvl = probe_eval_level_locked(now_ns, shell_temp);
+	if (sd->bounds.max_level > 100)
+		out_lvl = probe_map_range(out_lvl, sd->bounds.min_level, sd->bounds.max_level);
 	out_lvl = clamp(out_lvl, sd->bounds.min_level, sd->bounds.max_level);
 	sm_last_out = out_lvl;
 	tune_unlock(flags);
@@ -2021,8 +2033,7 @@ static int cgcl_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
 	struct cgcl_ctx *ctx = (struct cgcl_ctx *)ri->data;
 
-	if (voocphy_kp_ok &&
-	    (READ_ONCE(g_active_cfg.ctrl_mode) == 1 || READ_ONCE(g_svooc_curve.n_pts) > 0)) {
+	if (voocphy_kp_ok) {
 		int ret = (int)regs->regs[0];
 		int soc, btemp, stemp, stop_s, want = 0;
 		s32 cur;
@@ -2071,10 +2082,9 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	int ret = (int)regs->regs[0];
 	unsigned long flags;
 	s32 cur_ma = 0, target_ma = 0;
-	int temp, soc, btemp, i, lvl, sv_min, sv_max, min_ma, max_ma, pproto;
+	int temp, soc, btemp, lvl, min_ma, max_ma, pproto;
 	int *seen_max_p;
 	const struct cgcl_bounds *pb;
-	const struct curve_tbl *ct = NULL;
 	u64 now_ns;
 
 	if (ret < 0 || !kaddr_valid(ctx->out_ptr) || (ctx->out_ptr & 3))
@@ -2148,6 +2158,7 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	    (pb && temp >= pb->safe_temp_max) ||
 	    (g_cgcl.bounds.ready && temp >= g_cgcl.bounds.safe_temp_max)) {
 		puc_cur_idx = -1;
+		sm_cur_idx = -1;
 		fas_reset_locked();
 		tune_unlock(flags);
 		return 0;
@@ -2178,58 +2189,19 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		return 0;
 	}
 
-	if (pproto == PUC_PROTO_UFCS) {
-		if (g_ufcs_curve.n_pts > 0)
-			ct = &g_ufcs_curve;
-		else if (g_puc_curve.n_pts > 0)
-			ct = &g_puc_curve;
-		else if (g_svooc_curve.n_pts > 0)
-			ct = &g_svooc_curve;
-	} else {
-		if (g_puc_curve.n_pts > 0)
-			ct = &g_puc_curve;
-		else if (g_ufcs_curve.n_pts > 0)
-			ct = &g_ufcs_curve;
-		else if (g_svooc_curve.n_pts > 0)
-			ct = &g_svooc_curve;
-	}
-	if (ct) {
-		target_ma = eval_curve_locked(ct, temp, &puc_cur_idx);
-		target_ma = clamp(target_ma, 500, max_ma);
-		tune_unlock(flags);
-		if (target_ma > 0 && target_ma != cur_ma) {
-			WRITE_ONCE(*(s32 *)ctx->out_ptr, target_ma);
-			atomic_inc(&stat_overrides);
-		}
-		return 0;
-	}
-
-	lvl = g_active_cfg.steps[g_active_cfg.n_steps - 1].level;
-	for (i = 0; i < g_active_cfg.n_steps; i++) {
-		if (temp <= g_active_cfg.steps[i].temp_max) {
-			lvl = g_active_cfg.steps[i].level;
-			break;
-		}
-	}
-	sv_min = g_active_cfg.steps[0].level;
-	sv_max = g_active_cfg.steps[0].level;
-	for (i = 1; i < g_active_cfg.n_steps; i++) {
-		if (g_active_cfg.steps[i].level < sv_min)
-			sv_min = g_active_cfg.steps[i].level;
-		if (g_active_cfg.steps[i].level > sv_max)
-			sv_max = g_active_cfg.steps[i].level;
-	}
+	/* ctrl_mode == 0: 探进模式（功率优先），低温段满跑当前协议峰值上限，高温按阶梯回落并斜率探进回升 */
+	lvl = probe_eval_level_locked(now_ns, temp);
 	min_ma = min(cur_ma, max_ma);
 	if (min_ma > 3000)
 		min_ma = 3000;
-	if (sv_max > sv_min)
-		target_ma = min_ma + (lvl - sv_min) * (max_ma - min_ma) / (sv_max - sv_min);
-	else
-		target_ma = max_ma;
-	target_ma = clamp(target_ma, min_ma, max_ma);
+	if (min_ma < 1500 && max_ma >= 1500)
+		min_ma = 1500;
+	target_ma = probe_map_range(lvl, min_ma, max_ma);
+	puc_cur_idx = sm_cur_idx;
+	sm_last_out = (target_ma + 50) / 100;
 	tune_unlock(flags);
 
-	if (target_ma > cur_ma) {
+	if (target_ma > 0 && target_ma != cur_ma) {
 		WRITE_ONCE(*(s32 *)ctx->out_ptr, target_ma);
 		atomic_inc(&stat_overrides);
 	}
@@ -2245,7 +2217,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	unsigned long chip = (unsigned long)regs->regs[0];
 	unsigned long flags;
 	u64 now_ns;
-	int soc, btemp, vbat, raw_stemp, stemp, target_ma, target_100, hw_cap_100;
+	int soc, btemp, vbat, raw_stemp, stemp, target_100, hw_cap_100;
 	u32 temp_curr = 0, spec_curr = 0, cur_max = 0, ap_curr = 0, full_lim = 0;
 
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
@@ -2323,20 +2295,18 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	hw_cap_100 = clamp(hw_cap_100, 5, 120);
 
 	tune_lock(&flags);
-	if (g_active_cfg.ctrl_mode == 0 && g_svooc_curve.n_pts <= 0) {
-		tune_unlock(flags);
-		return 0;
-	}
 	if (g_active_cfg.stop_soc < 100) {
 		if (soc >= g_active_cfg.stop_soc) {
 			WRITE_ONCE(sm_soc_latched, true);
 			vp_cur_idx = -1;
+			sm_cur_idx = -1;
 			fas_reset_locked();
 			tune_unlock(flags);
 			return 0;
 		}
 		if (sm_soc_latched && soc > g_active_cfg.stop_soc - 3) {
 			vp_cur_idx = -1;
+			sm_cur_idx = -1;
 			fas_reset_locked();
 			tune_unlock(flags);
 			return 0;
@@ -2350,6 +2320,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	if (stemp < -400 || stemp > 750 ||
 	    temp_cooldown_active(stemp, btemp)) {
 		vp_cur_idx = -1;
+		sm_cur_idx = -1;
 		fas_reset_locked();
 		tune_unlock(flags);
 		return 0;
@@ -2359,8 +2330,12 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		target_100 = fas_step_locked(now_ns, raw_stemp, btemp, (int)cur_max, hw_cap_100);
 		vp_cur_idx = fas_ext_heat ? -2 : 0;
 	} else {
-		target_ma = eval_curve_locked(&g_svooc_curve, stemp, &vp_cur_idx);
-		target_100 = clamp((target_ma + 50) / 100, 5, hw_cap_100);
+		/* ctrl_mode == 0: 探进模式（功率优先），低温首档直接跑满硬件/电压上限，升温逐档回落并斜率探进 */
+		int lvl = probe_eval_level_locked(now_ns, stemp);
+		int min_100 = min(hw_cap_100, clamp(hw_cap_100 / 3, 15, 25));
+
+		target_100 = probe_map_range(lvl, min_100, hw_cap_100);
+		vp_cur_idx = sm_cur_idx;
 	}
 	sm_last_out = target_100;
 	tune_unlock(flags);
