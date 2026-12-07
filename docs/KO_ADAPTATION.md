@@ -4,24 +4,28 @@
 
 ---
 
-## 1. 模块目标与 4 类内核 Hook
+## 1. 模块目标与 5 类内核 Hook
 
-`svooc_tune.ko` 通过 Linux `kprobe` / `kretprobe` 挂钩 OPPO/一加/真我 `oplus_chg_v2` 驱动，在不修改电池截止电压 (`FV_MAX`)、老化策略与硬件安全芯片的前提下，实现**壳温探进式快充提速 + 四重安全红线兜底**：
+`svooc_tune.ko` 通过 Linux `kprobe` / `kretprobe` 挂钩 OPPO/一加/真我 `oplus_chg_v2` 驱动，在不修改电池截止电压 (`FV_MAX`)、老化策略与硬件安全芯片的前提下，实现 **`voocphy` 极速充电分协议曲线直控 + 四重安全红线兜底**：
 
 | Hook 对象 | Probe 类型 | 目标符号 / 机制 | 核心作用 |
 |---|---|---|---|
-| **CGCL 策略表** | `kretprobe` (`cgcl_krp`) | 优先精确符号 `oplus_chg_v2:cgcl_strategy_get_data`；兜底从 `cgcl_strategy_register` 扫描 | 按 `cfg_steps` 阶梯与探进状态机改写目标电流档位 |
-| **PUC 策略表** | `kretprobe` (`puc_krp`) | 优先精确符号 `puc2_strategy_get_data` / `puc_strategy_get_data`；兜底扫描 | 兼容 PPS / UFCS 策略表 |
+| **VOOCPHY 电流直控** | `kprobe` (`voocphy_kp`) | `oplus_voocphy_set_fastchg_current` + 动态指令扫描（零硬编码偏移） | 主力控流点：按 `cfg_curve` 极速曲线与每档自带滞回直接设定 `max_curr`/`ap_curr`，低电压非恒压段条件放宽 `full_limit`；Fail-Closed 强制校验 `off_temp` 与 `off_spec`，严守 `min(temp_curr, batt_spec_curr)` |
+| **CGCL 策略表** | `kretprobe` (`cgcl_krp`) | 优先精确符号 `oplus_chg_v2:cgcl_strategy_get_data`；支持多跳 `mov xD, xM` 寄存器追踪 | 兼容无 `voocphy` 或旧策略机型，作为阶梯控流补充 |
+| **PUC 策略表** | `kretprobe` (`puc_krp`) | 优先精确符号 `puc2_strategy_get_data` / `puc_strategy_get_data`；兜底扫描 | 兼容 PPS / UFCS 策略表（按 `cfg_puc_curve` 直控） |
 | **Votable 投票器** | `kprobe` (`vote_kp`) | `vote` | 拦截 `LED_ON_VOTER` / `BCC_VOTER` / `SLOW_CHG_VOTER` / `COOL_DOWN (USER_VOTER)`；在安全范围内拦截 `VOOC_DISABLE` (`WARM_FULL_VOTER` / `SHELL_TEMP_VOTER`) 与 `VOOC_NOT_ALLOW` (`WARM_*_VOTER`) |
-| **壳温 & 热区采样** | `kretprobe` (`shell_krp`, `tz_krp`) | 壳温读取函数 / `thermal_zone_get_temp` | 实时缓存壳温与 AP 主板温，用于状态机与运行时温度交叉校验 |
+| **壳温 & 热区采样** | `kretprobe` (`shell_krp`, `tz_krp`) | `oplus_chglib_get_shell_temp` / `thermal_zone_get_temp` | 实时缓存壳温（无拟合壳温机型与原厂一致回退电池温度）与 AP 主板温，配合 10 秒新鲜度校验的 `vbat` 采样做安全门禁 |
 
 ### 安全保护边界
-- **三重策略退回红线（触发任一条即退出 CGCL / PUC 接管、交回原厂）**：
-  - `max_safe_temp`（拟合壳温上限，默认 `445` = 44.5°C，可调 `350..500`）
+- **三重策略退回红线（触发任一条即退出 `voocphy` / CGCL / PUC 接管、交回原厂）**：
+  - `max_safe_temp`（拟合壳温上限，默认 `470` = 47.0°C，可调 `350..500`）
   - `batt_max_temp`（真实电芯温度上限，默认 `480` = 48.0°C）
   - `stop_soc`（高电量退回阈值，默认 `80`%，带 3% 滞回）
 - **主板温区伪造上限（`ap_max_temp`，默认 `620` = 62.0°C）**：
-  - 作用于 `tz_ret()` 的主板热区（`ap_ntc`）读数放行边界：低于该值且在充电中时上报 `35000`（35°C）；**达到或超过该值时停止本次温区伪造、如实向系统上报真实主板温度**（不直接退出 CGCL/PUC 策略接管）。
+  - 作用于 `tz_ret()` 的主板热区（`ap_ntc`）读数放行边界：低于该值且在充电中时上报 `35000`（35°C）；**达到或超过该值时停止本次温区伪造、如实向系统上报真实主板温度**。
+- **硬件规格与恒压段红线（不可绕过）**：
+  - `voocphy_pre` 必须同时识别并校验 `temp_curr`（`1..150`）与 `batt_spec_curr`（`0..150`），任一失败直接跳过接管（Fail-Closed）；
+  - `bypass_full_limit` 仅在 `vbat` 有效、采样距今 `< 10s` 且 `vbat < 4300mV` 时生效，进入恒压段或采样过期立即 100% 交回原厂。
 
 ---
 

@@ -57,7 +57,7 @@ MyHorae/
    - 必须使用逐行白名单键值与正则校验解析（参考 `webroot/features/svooc.sh` 中的 `load_svooc_conf()`）。
    - CI 静态检查会自动扫描并拒绝 `SVOOC_CONF` 的 `source`/`.` 调用。
 3. **资源所有权与安全卸载**
-   - `customize.sh` 与 `service.sh` 新建的充电曲线副本（`/data/oplus_lib/charging_*.txt`）必须登记到 `/data/adb/horae_policy/ownership.list`；`uninstall.sh` 与 `service.sh`（禁用/移除分支）**严格按 `ownership.list` 清理 `charging_*.txt`**，保护安装前已存在的用户或原厂曲线文件。
+   - 充电曲线统一持久化于 `/data/adb/horae_policy/curves/`；旧版 `/data/oplus_lib/charging_*.txt` 仅在升级/卸载/禁用时**严格按 `/data/adb/horae_policy/ownership.list` 清理**，保护安装前已存在的用户或原厂曲线文件。
    - 模块专属运行时覆盖层与工作目录（`/data/oplus_lib/horae.conf`、`/data/vendor/thermal/custom`、`/data/adb/horae_policy`）在卸载/禁用时一并清理以还原原厂状态。
 4. **状态查询性能与有界读取**
    - `chg_ctl.sh status` 等高频轮询路径禁止无界扫描 `dmesg`（必须限定如 `tail -n 300`）或重复重启服务。
@@ -120,7 +120,7 @@ MyHorae/
 
 ## 6. 真机调试、`.ko` 适配与热部署注意
 
-- 跨内核 `.ko` 矩阵（10 套 4K/16K GKI）、KMI 适配步骤与 Hook 原理详见 [docs/KO_ADAPTATION.md](docs/KO_ADAPTATION.md)。
+- 跨内核 `.ko` 矩阵（12 套 4K/16K GKI）、KMI 适配步骤与 Hook 原理详见 [docs/KO_ADAPTATION.md](docs/KO_ADAPTATION.md)。
 - 通过 ADB 手动热推送文件到 `/data/adb/modules/horae_policy/` 时，推送可能会重置文件权限为 `0644`。推送后**必须显式恢复可执行权限**：
   ```sh
   chmod 0755 /data/adb/modules/horae_policy/tools/horae_crypt \

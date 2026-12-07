@@ -105,11 +105,9 @@ flowchart TD
 - HAL 查表得出的限流结果会写入内核 **`/proc/oplus-votable/COOL_DOWN`** 的 **`USER_VOTER`**。
 - **调参要点**：如果只拉高了「极速表」而没改「普通表」，机身稍热触发降级后 `cool_down` 档位会瞬间跳高、功率腰斩，因此建议两张表协同微调。
 
-### 3.3 MyHorae 零挂载劫持原理
-- Android 13+ `/odm` 属于只读受保护分区，传统 mount 挂载易暴露或触发检测。
-- MyHorae 通过 Rust 工具 `tools/chg_inject`（`ptrace` + `memfd_create` + `android_dlopen_ext`）向 `charger` 单进程注入 `tools/libchg_hook.so`：
-  - 在目标进程内对 ELF64 GOT 表实施 Hook，拦截 `open`、`__open_2`、`openat`、`fopen`、`access`、`stat`、`std::basic_filebuf::open`；
-  - 当目标进程访问 `/odm/firmware/fastchg/<文件名>` 时，透明重定向到 `/data/oplus_lib/<文件名>`，全程零系统分区挂载。
+### 3.3 MyHorae v3.4+ 的演进：内核曲线直控取代用户态注入
+- v3.3 及以前版本曾通过 `tools/chg_inject` + `libchg_hook.so` 劫持 `charger` 进程重定向 `/odm/firmware/fastchg/` 到 `/data/oplus_lib/`；
+- **v3.4 起已安全退场旧版 `charger` 进程注入**：曲线文件统一持久化于 `/data/adb/horae_policy/curves/`（以极速表 `charging_hyper_mode_config.txt` 为主，旧机型回退普通表），升级时自动迁移旧曲线、清理 `ownership.list` 登记的旧副本并重启曾被注入的 charger 进程，改由第三层 `svooc_tune.ko` 直接在内核按曲线控流（`chg_inject` 仅保留用于天玑 `thermal_core` 的 `[charger-cooler]` 屏蔽）。
 
 ---
 
@@ -120,12 +118,13 @@ flowchart TD
 ### 4.1 内核策略表（`cgcl` / `puc` / `puc2`）
 - **CGCL（Charge Gear Current Limit）**：SVOOC / VOOC 核心策略表，通过 `cgcl_strategy_register` 注册，充电轮询时调用 `cgcl_strategy_get_data()` 根据壳温/状态返回允许的档位（如 PKB110 合法范围为 `4 ~ 22`，数值越大允许电流越高）。
 - **PUC / PUC2**：PPS / UFCS 等通用协议策略表，对应 `puc2_strategy_get_data()` / `puc_strategy_get_data()`。
-- **VOOCPHY 四路取小**（可在 `dmesg` 搜索 `oplus_voocphy_set_fastchg_current` 看到实时值）：
+- **VOOCPHY 五路取小**（可在 `dmesg` 搜索 `oplus_voocphy_set_fastchg_current` 看到实时值）：
   - `max_curr`：DTBO 电池充电曲线与适配器/线材允许的最大电流；
   - `ap_curr`：来自壳温/AP 策略表（`cgcl` 等）的电流档位；
   - `temp_curr`：真实电芯温度分区（`TEMP_REGION`）的电流上限；
+  - `batt_spec_curr`：电芯硬件规格最大电流上限；
   - `full_limit`：高电量恒压段（如 80%+）的满电保护限流。
-  - 最终下发给电荷泵的电流取四者最小值；电荷泵实测输入电流可在 `dmesg` 搜索 `oplus_voocphy_ibus_check_event_handle`（`*_cp_ibus` 求和）查看。
+  - 最终下发给电荷泵的电流取最小值；电荷泵实测输入电流可在 `dmesg` 搜索 `oplus_voocphy_ibus_check_event_handle`（`*_cp_ibus` 求和）查看。
 
 ### 4.2 `oplus-votable` 投票仲裁器（`/proc/oplus-votable/`）
 内核各子模块通过向统一投票器“投票”来施加限制，查看任意 `/proc/oplus-votable/<NAME>/status` 即可看到当前所有生效投票者（`en=1`）和最终仲裁结果（`effective=`）：
@@ -141,10 +140,10 @@ flowchart TD
 | **`VOOC_NOT_ALLOW`** | OR（任一为 1 即禁止） | 禁止握手进入 SVOOC | `WARM_SOC_VOTER`、`WARM_VOL_VOTER`、`WARM_FULL_VOTER` |
 
 ### 4.3 `svooc_tune.ko` 在第三层的精准介入与边界
-- **策略探进状态机**：挂钩 `cgcl_strategy_get_data` / `puc2_strategy_get_data`，按用户设定的 `cfg_steps`（如 `405:22,415:18,425:15,435:12`）配合降温滞回（`hyst_temp`）、稳态等待（`probe_hold_s`）与温升斜率上限（`max_slope`）动态输出更高 `ap_curr` 档位。
+- **`voocphy` 分协议曲线直控（主力）**：通过动态指令扫描挂钩 `oplus_voocphy_set_fastchg_current`，按 `/data/adb/horae_policy/curves/` 解析出的 `cfg_curve`（与原厂区间及滞回语义完全一致）直接设定 `max_curr`/`ap_curr`，并在 `vbat < 4.30V`（10 秒新鲜度校验）时条件放宽误锁的 `full_limit`；Fail-Closed 严守 `min(temp_curr, batt_spec_curr)`。无 `voocphy` 协议继续通过 `cgcl_strategy_get_data` / `puc2_strategy_get_data` 兜底衔接。
 - **软限流投票拦截**：挂钩 `vote()`，按开关绕过 `LED_ON_VOTER` / `COOL_DOWN(USER_VOTER)`（`bypass_led_on`）与 `BCC_VOTER` / `SLOW_CHG_VOTER`（`bypass_smart_chg`）；在安全范围内拦截 `VOOC_DISABLE`（`WARM_FULL_VOTER` / `SHELL_TEMP_VOTER`）与 `VOOC_NOT_ALLOW`（`WARM_*_VOTER`）防止微热退快充。
 - **安全边界严格区分**：
-  - **三条 CGCL/PUC 策略退出红线**：`max_safe_temp`（壳温上限）、`batt_max_temp`（电芯温度上限）、`stop_soc`（高电量退回）——触发任一条即退出策略接管，完全交回原厂。
+  - **三条策略退出红线**：`max_safe_temp`（壳温上限）、`batt_max_temp`（电芯温度上限）、`stop_soc`（高电量退回）——触发任一条即退出接管，完全交回原厂。
   - **主板温区伪造上限（`ap_max_temp`）**：作用于 `tz_ret()` 对 `ap_ntc` 的读数放行——超过该值后停止伪造、向系统如实上报真实主板温度。
 
 ---
@@ -178,10 +177,10 @@ flowchart TD
 |---|---|---|
 | `nego_pwr`（`cpa_power`）本身就很低（如 18W / 33W） | 第四层（硬件/协议） | 线材、接口灰尘或充电头未握手成功 SVOOC/PPS/UFCS |
 | `battery/capacity` ≥ `stop_soc`（如 ≥ 80%） | 第三/四层（恒压段） | 已触发 `stop_soc` 退出接管，进入高电量恒压段，属正常保护 |
-| `cool_down` 档位偏高（如 ≥ 4）且 `COOL_DOWN` 生效者为 `USER_VOTER` | 第二层（充电 HAL） | 壳温高触发了「普通表」降级，或 `chg_inject` 未注入成功（看 `injected`）；同步放宽普通表或开启 `bypass_led_on` |
-| `VOOC_CURR` / `PPS_CURR` 最低项为 `LED_ON_VOTER` | 第三层（votable） | 亮屏限流生效；在「SVOOC 探进提速」开启「忽略亮屏与上层限流」并部署 |
+| `cool_down` 档位偏高（如 ≥ 4）且 `COOL_DOWN` 生效者为 `USER_VOTER` | 第二层（充电 HAL） | 上层温控下发了限流档位；开启 `bypass_led_on`（忽略亮屏与上层限流）并由 `svooc_tune` 曲线直控接管 |
+| `VOOC_CURR` / `PPS_CURR` 最低项为 `LED_ON_VOTER` | 第三层（votable） | 亮屏限流生效；在「SVOOC 极速曲线直控」开启「忽略亮屏与上层限流」并部署 |
 | `VOOC_CURR` / `PPS_CURR` 最低项为 `BCC_VOTER` / `SLOW_CHG_VOTER` | 第三层（votable） | 智能/夜间慢充生效；开启「绕过智能充电限流」并部署 |
 | `VOOC_DISABLE` 或 `VOOC_NOT_ALLOW` 生效（掉出 SVOOC） | 第三层（votable） | 壳温/电芯触发退快充；检查 `svooc_tune` 是否加载且 `max_safe_temp` / `batt_max_temp` 未超限 |
-| `voocphy` 中 `ap_curr` 很低且 `svooc_tune` 显示 `calls=0` | 第三层（KO 挂钩） | `svooc_tune.ko` 未加载或目标函数未命中；看诊断日志 `svooc_hook_reg` 与 `svooc_intercept` |
+| `voocphy` 中 `max_curr`/`ap_curr` 很低且 `svooc_tune` 显示 `calls=0` | 第三层（KO 挂钩） | `svooc_tune.ko` 未加载、`vp_ok=0` 或硬件规格上限扫描失败；看诊断日志 `svooc_hook_reg` 与 `svooc_intercept` |
 | 天玑机型 `mtk_cooler_state > 0` 且 `ap_ntc` ≥ 43°C | 第四层（天玑平台） | `thermal_core` 的 `[charger-cooler]` 正在压流；开启「禁用 MTK 充电温控」 |
 | `battery/temp` ≥ `batt_max_temp`（如 ≥ 48°C） | 安全底线 | 电芯温度触及红线，系统强制保护，请改善散热而非继续拉高红线 |

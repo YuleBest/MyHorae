@@ -1,3 +1,11 @@
+## v3.4.1
+
+- **实时壳温显示对齐 Horae**：`status.sh` 新增读取 `/proc/shell-temp`（`shell_temp`），WebUI 在未充电或非快充状态下直接显示与温控阈值页同源的实时壳温，不再停留在上次拔线残留的 `sv_temp` 缓存值；拔线后自动隐藏卡片副标题中的旧档位电流
+- **内核安全加固（Fail-Closed & 采样新鲜度）**：
+  - `scan_voocphy_set_fastchg_current()` 强制要求同时扫描到 `off_temp` 与 `off_spec`，运行时校验 `temp_curr` / `spec_curr` 读数有效且在合理范围，任何异常直接跳过接管、绝不突破硬件规格上限
+  - `vbat` 采样新增有效位与 10 秒新鲜度校验，过期或异常时回退 `4500mV` 禁止放宽 `full_limit`；`cfg_curve` / `cfg_puc_curve` 缓冲区扩容至 384 字节并在脚本侧增加 360 字节长度保护
+- **旧版注入机制安全升级退场 & 文档同步**：升级安装与开机自启自动迁移 `/data/oplus_lib/` 旧曲线至 `/data/adb/horae_policy/curves/`、按 `ownership.list` 清理旧副本并重启曾被旧版 `chg_hook` 注入的 charger 进程；同步更新 `README.md`、`module.prop`、`AGENTS.md` 与架构文档
+
 ## v3.4
 
 - **SVOOC 内核控温全面升级为「极速充电分协议曲线直控」**：
