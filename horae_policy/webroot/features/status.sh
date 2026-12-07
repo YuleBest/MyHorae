@@ -90,7 +90,7 @@ cmd_status() {
     VP_VOTES=""
     CP_IBUS=""
     if [ "${VOOC_ING:-0}" = "1" ]; then
-        eval "$(dmesg 2>/dev/null | tail -n 300 | awk '
+        _DM_LINE=$(dmesg 2>/dev/null | tail -n 300 | awk '
             /oplus_voocphy_set_fastchg_current:max_curr/ {
                 m=a=t=f=-1
                 if (match($0, /max_curr\[[0-9-]+\]/))  m=substr($0,RSTART+9,RLENGTH-10)
@@ -111,10 +111,14 @@ cmd_status() {
                 if (s > 0) ib = s
             }
             END {
-                if (vp != "") printf "VP_VOTES=\x27%s\x27\n", vp
-                if (ib > 0)   printf "CP_IBUS=\x27%d\x27\n", ib
+                if (vp != "" || ib > 0) printf "%s|%s\n", vp, (ib > 0 ? ib : "")
             }
-        ')"
+        ')
+        if [ -n "$_DM_LINE" ]; then
+            IFS='|' read -r VP_VOTES CP_IBUS <<EOF
+$_DM_LINE
+EOF
+        fi
     fi
     IBUS="${CP_IBUS:-${USB_IBUS:-0}}"
 

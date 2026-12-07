@@ -142,12 +142,14 @@ fn resolve_remote_sym(pid: i32, lib_substr: &str, lib_path: &str, sym: &str) -> 
     let remote_base = find_lib_base(pid, lib_substr)
         .ok_or_else(|| format!("remote base not found for {}", lib_substr))?;
 
-    let c_lib = CString::new(lib_path).unwrap();
-    let c_sym = CString::new(sym).unwrap();
+    let c_lib = CString::new(lib_path).map_err(|e| format!("invalid lib path: {}", e))?;
+    let c_sym = CString::new(sym).map_err(|e| format!("invalid sym name: {}", e))?;
+    // SAFETY: c_lib and c_sym are valid NUL-terminated C strings.
     let handle = unsafe { dlopen(c_lib.as_ptr(), RTLD_NOW as c_int) };
     if handle.is_null() {
         return Err(format!("dlopen failed for {}", lib_path));
     }
+    // SAFETY: handle is a non-null library handle from dlopen; c_sym is NUL-terminated.
     let addr = unsafe { dlsym(handle, c_sym.as_ptr()) } as u64;
     if addr == 0 {
         return Err(format!("dlsym failed for {}", sym));
@@ -313,10 +315,24 @@ fn run() -> Result<(), String> {
         resolve_remote_sym(pid, "/libdl.so", "libdl.so", "android_dlopen_ext")?;
     let remote_dlerror = resolve_remote_sym(pid, "/libdl.so", "libdl.so", "dlerror")?;
 
+    struct PtraceGuard {
+        pid: i32,
+    }
+    impl Drop for PtraceGuard {
+        fn drop(&mut self) {
+            // SAFETY: pid was attached via PTRACE_ATTACH and must always be detached on unwind.
+            unsafe { ptrace(PTRACE_DETACH, self.pid, std::ptr::null_mut(), std::ptr::null_mut()) };
+        }
+    }
+
+    // SAFETY: PTRACE_ATTACH takes a valid target pid and null addr/data.
     if unsafe { ptrace(PTRACE_ATTACH, pid, std::ptr::null_mut(), std::ptr::null_mut()) } != 0 {
         return Err(format!("PTRACE_ATTACH failed: {}", std::io::Error::last_os_error()));
     }
+    let _ptrace_guard = PtraceGuard { pid };
+
     let mut status: c_int = 0;
+    // SAFETY: status is a valid stack c_int for waitpid.
     if unsafe { waitpid(pid, &mut status, WUNTRACED) } < 0 {
         return Err(format!("waitpid after attach failed: {}", std::io::Error::last_os_error()));
     }
@@ -366,6 +382,7 @@ fn run() -> Result<(), String> {
             library_fd_offset: 0,
             library_namespace: 0,
         };
+        // SAFETY: ext is a #[repr(C)] POD struct with no padding invariants violated for byte reading.
         let ext_bytes = unsafe {
             std::slice::from_raw_parts(
                 &ext as *const _ as *const u8,
@@ -405,7 +422,7 @@ fn run() -> Result<(), String> {
     })();
 
     let _ = set_regs(pid, &orig_regs);
-    unsafe { ptrace(PTRACE_DETACH, pid, std::ptr::null_mut(), std::ptr::null_mut()) };
+    drop(_ptrace_guard);
     result
 }
 

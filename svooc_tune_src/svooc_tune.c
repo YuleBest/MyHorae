@@ -562,6 +562,7 @@ static atomic_t stat_calls = ATOMIC_INIT(0);
 static atomic_t stat_overrides = ATOMIC_INIT(0);
 
 static struct delayed_work psy_poll_dw;
+static atomic_t g_unloading = ATOMIC_INIT(0);
 
 static void psy_poll_fn(struct work_struct *work)
 {
@@ -602,20 +603,24 @@ static void psy_poll_fn(struct work_struct *work)
 	atomic_set(&g_cached_charging, charging ? 1 : 0);
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
 
-	if (READ_ONCE(enable))
+	if (READ_ONCE(enable) && !atomic_read(&g_unloading))
 		schedule_delayed_work(&psy_poll_dw, msecs_to_jiffies(3000));
 }
 
 static int enable_set(const char *val, const struct kernel_param *kp)
 {
 	bool v = false;
-	int ret = kstrtobool(val, &v);
+	int ret;
 
+	if (atomic_read(&g_unloading))
+		return -EBUSY;
+	ret = kstrtobool(val, &v);
 	if (ret)
 		return ret;
 	WRITE_ONCE(enable, v);
 	if (v) {
-		psy_poll_fn(NULL);
+		if (!atomic_read(&g_unloading))
+			psy_poll_fn(NULL);
 	} else {
 		cancel_delayed_work_sync(&psy_poll_dw);
 		atomic_set(&g_psy_valid, 0);
@@ -748,7 +753,7 @@ static int status_get(char *buf, const struct kernel_param *kp)
 	lout = sm_last_out;
 	tune_unlock(flags);
 
-	n += int_str(buf + n, kp_ok ? 1 : 0);
+	n += int_str(buf + n, (kp_ok || puc_kp_ok) ? 1 : 0);
 	buf[n++] = ' ';
 	n += int_str(buf + n, ready);
 	buf[n++] = ' ';
@@ -1438,6 +1443,7 @@ static int __init svooc_tune_init(void)
 
 static void __exit svooc_tune_exit(void)
 {
+	atomic_set(&g_unloading, 1);
 	WRITE_ONCE(enable, false);
 	cancel_delayed_work_sync(&psy_poll_dw);
 	if (shell_kp_ok) {
@@ -1460,6 +1466,7 @@ static void __exit svooc_tune_exit(void)
 		unregister_kretprobe(&cgcl_krp);
 		kp_ok = false;
 	}
+	cancel_delayed_work_sync(&psy_poll_dw);
 	pr_info("svooc_tune: unloaded (calls=%d overrides=%d)\n",
 		atomic_read(&stat_calls), atomic_read(&stat_overrides));
 }

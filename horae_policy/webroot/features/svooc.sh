@@ -124,6 +124,10 @@ cmd_svooc_tune_apply() {
     for _n in "$_HOLD" "$_HYST" "$_SLOPE" "$_SAFE" "$_BTEMP" "$_SOC" "$_AP"; do
         echo "$_n" | grep -qE '^[0-9]+$' || { echo "ERR: non-numeric param"; exit 1; }
     done
+    [ "$_SAFE" -ge 350 ] && [ "$_SAFE" -le 500 ] || { echo "ERR: max_safe_temp out of range (350..500)"; exit 1; }
+    [ "$_BTEMP" -ge 350 ] && [ "$_BTEMP" -le 550 ] || { echo "ERR: batt_max_temp out of range (350..550)"; exit 1; }
+    [ "$_SOC" -ge 1 ] && [ "$_SOC" -le 100 ] || { echo "ERR: stop_soc out of range (1..100)"; exit 1; }
+    [ "$_AP" -ge 400 ] && [ "$_AP" -le 850 ] || { echo "ERR: ap_max_temp out of range (400..850)"; exit 1; }
     mkdir -p /data/adb/horae_policy 2>/dev/null
     cat > "$SVOOC_CONF.tmp" <<EOF
 ENABLE=$_EN
