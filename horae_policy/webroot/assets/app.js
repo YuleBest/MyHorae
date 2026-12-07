@@ -2098,6 +2098,20 @@ function chgToggleDualCell(checked) {
 
 let chgUserPickedProto = false;
 
+function chgGetLiveShellTempDeci(s) {
+  if (!s) return 0;
+  const online = Number(s.usb_online) > 0;
+  const fastActive = online && (Number(s.vooc_ing) > 0 || Number(s.pps_ing) > 0 || Number(s.fast_type) >= 2);
+  const svT = Number(s.sv_temp) || 0;
+  const shT = Number(s.shell_temp) || 0;
+  if (fastActive && svT > 0 && svT < 900) return svT;
+  if (shT > 0 && shT < 900) return shT;
+  if (online && svT > 0 && svT < 900) return svT;
+  const hEl = $('liveTemp');
+  const m = hEl && hEl.textContent ? hEl.textContent.match(/([\d.]+)/) : null;
+  return m ? Math.round((parseFloat(m[1]) || 0) * 10) : 0;
+}
+
 function chgFormatProtocol(s) {
   if (!s || Number(s.usb_online) === 0) return '未充电';
   const ft = Number(s.fast_type) || 0;
@@ -2136,15 +2150,8 @@ function chgRenderMetrics() {
   const shellWrap = $('chgMShellWrap');
   const shellEl = $('chgMShellTemp');
   if (shellWrap && shellEl) {
-    let shC = 0;
-    const svT = Number(chgLastStatus.sv_temp) || 0;
-    if (svT > 0 && svT < 900) {
-      shC = svT / 10;
-    } else {
-      const hEl = $('liveTemp');
-      const m = hEl && hEl.textContent ? hEl.textContent.match(/([\d.]+)/) : null;
-      if (m) shC = parseFloat(m[1]) || 0;
-    }
+    const shDeci = chgGetLiveShellTempDeci(chgLastStatus);
+    const shC = shDeci > 0 ? shDeci / 10 : 0;
     if (shC > 0) {
       shellEl.textContent = shC.toFixed(1) + '°C';
       shellEl.style.color = shC >= 45 ? 'var(--md-error)' : shC >= 41 ? 'var(--md-warn)' : 'var(--md-primary)';
@@ -2479,15 +2486,15 @@ async function chgRefreshStatus() {
         if (!hasKo && !loaded) {
           svSub.textContent = '当前内核版本未找到匹配的 svooc_tune.ko';
         } else if (Number(s.sv_vp_ok) === 1) {
-          const cur = (loaded && en && ready && Number(s.sv_out) > 0)
-            ? ` · 壳温 ${(Number(s.sv_temp)/10).toFixed(1)}°C → ${(Number(s.sv_out)/10).toFixed(1)}A`
+          const cur = (loaded && en && ready && Number(s.usb_online) > 0 && Number(s.sv_out) > 0)
+            ? ` · 壳温 ${(chgGetLiveShellTempDeci(s)/10).toFixed(1)}°C → ${(Number(s.sv_out)/10).toFixed(1)}A`
             : '';
           svSub.textContent = `voocphy 曲线直控已就绪 · /data/adb/horae_policy/curves/${cur}`;
         } else {
           const isMa = Number(s.sv_max) > 100;
           const unit = isMa ? 'mA' : '档';
           const bnd = ready ? `[${s.sv_min}..${s.sv_max}${unit}] (原厂红线 ${(Number(s.sv_smax)/10).toFixed(1)}°C)` : '插电触发一次后自动探测';
-          const cur = (loaded && en && ready && Number(s.sv_out) > 0) ? ` · 当前壳温 ${(Number(s.sv_temp)/10).toFixed(1)}°C → ${s.sv_out}${unit}` : '';
+          const cur = (loaded && en && ready && Number(s.usb_online) > 0 && Number(s.sv_out) > 0) ? ` · 当前壳温 ${(chgGetLiveShellTempDeci(s)/10).toFixed(1)}°C → ${s.sv_out}${unit}` : '';
           svSub.textContent = `${isMa ? '原厂电流范围' : '原厂档位范围'}: ${bnd}${cur}`;
         }
       }
@@ -2754,7 +2761,7 @@ function chgRenderChart() {
   parts.push(`<text x="${pad.l}" y="${pad.t - 10}" text-anchor="start" fill="var(--md-on-surface-variant)" font-size="10.5">${isCpProto ? '纵轴: 电荷泵输入电流 (入电池约×2)' : '纵轴: 充电电流上限 (A)'}</text>`);
 
   parts.push(`<g clip-path="url(#chgPlotClip)">`);
-  const svLiveT = Number(chgLastStatus?.sv_temp) || 0;
+  const svLiveT = chgGetLiveShellTempDeci(chgLastStatus);
   const chartLiveT = (svLiveT > 0 && svLiveT < 900) ? svLiveT : chgLiveTempDeci;
   const liveLblPrefix = (svLiveT > 0 && svLiveT < 900) ? '壳温' : '电池';
   const hasLiveT = chartLiveT > 0 && chartLiveT < 900;
