@@ -14,6 +14,8 @@ MyHorae/
 ├── .github/workflows/build.yml      # 跨内核矩阵编译、静态检查与 Release 打包
 ├── svooc_tune_src/                  # SVOOC 温控微调内核模块 (C / GKI ARM64)
 ├── chg_rust/                        # Rust 侧原生工具源码
+├── docs/
+│   └── KO_ADAPTATION.md             # svooc_tune.ko 跨内核矩阵、Hook 原理与新内核适配指南
 ├── tests/
 │   └── run_tests.sh                 # 离线自动化回归测试套件（接入 CI）
 └── horae_policy/                    # 最终打包的 KernelSU / Magisk / APatch 模块目录
@@ -93,7 +95,8 @@ MyHorae/
    - **温控阈值偏移滑块**（`min=-20..20`）：左半段映射 `-10..0°C`，右半段映射 `0..+20°C`。
    - **壳温拟合偏移滑块**（`min=-20..20`）：左半段映射 `-20..0°C`，右半段映射 `0..+10°C`（防止误拉过高导致过热关机）。
    - **HAL 严重等级映射偏移滑块**（`min=-6..6`）：左半段映射 `-3..0` 级，右半段映射 `0..+6` 级，且强制锁定 `EMERGENCY`（idx 5）与 `SHUTDOWN`（idx 6）不可被偏移覆盖。
-3. **交互与视觉一致性**
+3. **交互、沉浸式状态栏与视觉一致性**
+   - 沉浸式边到边状态栏必须保留 `<link rel="stylesheet" href="/internal/insets.css">`（KernelSU / SukiSU 原生协议）+ `viewport-fit=cover` + `--window-inset-top/bottom` 安全区避让，不可仅依赖 `window.ksu.enableInsets`。
    - 开关统一使用 `.md-switch`（50×30px 轨道，未选中时滑块 `transform: translateX(0)` 保持垂直居中）。
    - 耗时部署操作走后台任务管理（`_bgTasks` / `syncFabState`），切页不中断；次级面板采用非阻塞空闲预加载。
 
@@ -103,23 +106,20 @@ MyHorae/
 
 1. **提交前本地必检清单**
    ```sh
-   for s in horae_policy/customize.sh horae_policy/service.sh horae_policy/uninstall.sh \
-            horae_policy/webroot/*.sh horae_policy/webroot/features/*.sh; do
-       sh -n "$s"
-   done
-   ! grep -nE '^[[:space:]]*(\.|source)[[:space:]].*SVOOC_CONF' \
-       horae_policy/webroot/chg_ctl.sh horae_policy/webroot/features/*.sh
+   sh tests/run_tests.sh
    ```
-   - 如新增了 `webroot/features/*.sh` 或 `webroot/assets/*` 关键文件，同步更新 `horae_policy/customize.sh` 权限设置与 `.github/workflows/build.yml` 的 `Static checks & package validation` 步骤。
-2. **发布边界**
+   - 如新增了 `webroot/features/*.sh` 或 `webroot/assets/*` 关键文件，同步更新 `horae_policy/customize.sh` 权限设置、`tests/run_tests.sh` 与 `.github/workflows/build.yml` 的 `Static checks & package validation` 步骤。
+2. **发布边界与工作流模式**
    - 普通 `push` 到 `main` 仅执行构建与静态校验，不自动发布 Release。
-   - 只有推送 `v*` 标签或手动触发 `workflow_dispatch`（`publish_release=true`）才创建 Release 并同步 `update.json` / `changelog.md`。
+   - 推送 `v*` 标签自动执行完整编译并发布 Release、同步 `update.json` / `changelog.md`。
+   - 手动触发 `workflow_dispatch` 支持 `mode` 参数：`build_only`（纯编译）、`build_and_release`（编译并发布）、`release_only`（不编译 `.ko`，通过 `ko_source_tag` 复用已有 Release 的 `.ko` 快速发布前端/脚本改动）。
    - 本地测试 OTA 更新而临时调低设备上的 `module.prop` 版本号时，**严禁将临时版本号提交到仓库**。
 
 ---
 
-## 6. 真机调试与热部署注意
+## 6. 真机调试、`.ko` 适配与热部署注意
 
+- 跨内核 `.ko` 矩阵（10 套 4K/16K GKI）、KMI 适配步骤与 Hook 原理详见 [docs/KO_ADAPTATION.md](docs/KO_ADAPTATION.md)。
 - 通过 ADB 手动热推送文件到 `/data/adb/modules/horae_policy/` 时，推送可能会重置文件权限为 `0644`。推送后**必须显式恢复可执行权限**：
   ```sh
   chmod 0755 /data/adb/modules/horae_policy/tools/horae_crypt \
@@ -129,4 +129,4 @@ MyHorae/
              /data/adb/modules/horae_policy/webroot/*.sh \
              /data/adb/modules/horae_policy/webroot/features/*.sh
   ```
-- 内核模块改动必须在目标真机完成实测（至少验证 `sv_ready=1`、温度读取、档位/电流变化、`dmesg` 无异常及正常卸载）。
+- 内核模块改动必须在目标真机运行 `sh /data/adb/modules/horae_policy/webroot/chg_ctl.sh diag` 完成实测（验收 `svooc_hook_reg` PASS、`svooc_intercept` 快充实时递增、`dmesg` 无异常及 `rmmod` 正常卸载）。
