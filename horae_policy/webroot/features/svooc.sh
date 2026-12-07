@@ -148,6 +148,9 @@ load_svooc_conf() {
             COOL_HYST)     case "$_v" in ""|*[!0-9]*) ;; *) COOL_HYST="$_v" ;; esac ;;
             STOP_SOC)      case "$_v" in ""|*[!0-9]*) ;; *) STOP_SOC="$_v" ;; esac ;;
             AP_MAX_TEMP)   case "$_v" in ""|*[!0-9]*) ;; *) AP_MAX_TEMP="$_v" ;; esac ;;
+            CTRL_MODE)     case "$_v" in 0|1) CTRL_MODE="$_v" ;; esac ;;
+            TARGET_TEMP)   case "$_v" in ""|*[!0-9]*) ;; *) TARGET_TEMP="$_v" ;; esac ;;
+            PID_PROFILE)   case "$_v" in 0|1|2) PID_PROFILE="$_v" ;; esac ;;
         esac
     done < "$SVOOC_CONF"
 }
@@ -222,6 +225,9 @@ cmd_svooc_tune_reload() {
     BYPASS_LED=0
     BYPASS_SMART=1
     BYPASS_FULL=1
+    CTRL_MODE=1
+    TARGET_TEMP=425
+    PID_PROFILE=1
     if [ -f "$SVOOC_CONF" ]; then
         load_svooc_conf
     else
@@ -239,6 +245,9 @@ AP_MAX_TEMP=680
 BYPASS_LED=0
 BYPASS_SMART=1
 BYPASS_FULL=1
+CTRL_MODE=1
+TARGET_TEMP=425
+PID_PROFILE=1
 EOF
     fi
     # 优先从普通充电分协议曲线文件提取 SVOOC / PPS(UFCS) 曲线
@@ -254,23 +263,27 @@ EOF
     if [ ! -d "$SVOOC_PARAM" ]; then
         svooc_insmod_auto || { echo "ERR: insmod svooc_tune.ko failed (kernel mismatch)"; exit 1; }
     fi
-    printf '%s\n' "$CFG_STEPS" > "$SVOOC_PARAM/cfg_steps" || { echo "ERR: invalid cfg_steps"; exit 1; }
-    [ -w "$SVOOC_PARAM/cfg_curve" ] && printf '%s\n' "$CFG_CURVE" > "$SVOOC_PARAM/cfg_curve" 2>/dev/null || true
-    [ -w "$SVOOC_PARAM/cfg_puc_curve" ] && printf '%s\n' "$CFG_PUC_CURVE" > "$SVOOC_PARAM/cfg_puc_curve" 2>/dev/null || true
-    printf '%s\n' "$PROBE_HOLD_S" > "$SVOOC_PARAM/probe_hold_s" || exit 1
-    printf '%s\n' "$HYST_TEMP" > "$SVOOC_PARAM/hyst_temp" || exit 1
-    printf '%s\n' "$MAX_SLOPE" > "$SVOOC_PARAM/max_slope" || exit 1
-    printf '%s\n' "$MAX_SAFE_TEMP" > "$SVOOC_PARAM/max_safe_temp" || exit 1
-    printf '%s\n' "$BATT_MAX_TEMP" > "$SVOOC_PARAM/batt_max_temp" || exit 1
-    [ -w "$SVOOC_PARAM/cool_hyst" ] && printf '%s\n' "${COOL_HYST:-15}" > "$SVOOC_PARAM/cool_hyst" 2>/dev/null || true
-    printf '%s\n' "$STOP_SOC" > "$SVOOC_PARAM/stop_soc" || exit 1
-    [ -w "$SVOOC_PARAM/ap_max_temp" ] && printf '%s\n' "${AP_MAX_TEMP:-680}" > "$SVOOC_PARAM/ap_max_temp" 2>/dev/null || true
-    [ -w "$SVOOC_PARAM/bypass_led_on" ] && printf '%s\n' "${BYPASS_LED:-0}" > "$SVOOC_PARAM/bypass_led_on" 2>/dev/null || true
-    [ -w "$SVOOC_PARAM/bypass_smart_chg" ] && printf '%s\n' "${BYPASS_SMART:-1}" > "$SVOOC_PARAM/bypass_smart_chg" 2>/dev/null || true
-    [ -w "$SVOOC_PARAM/bypass_full_limit" ] && printf '%s\n' "${BYPASS_FULL:-1}" > "$SVOOC_PARAM/bypass_full_limit" 2>/dev/null || true
-    printf '1\n' > "$SVOOC_PARAM/reload" || { echo "ERR: kernel reload rejected"; exit 1; }
-    printf '%s\n' "$ENABLE" > "$SVOOC_PARAM/enable" || exit 1
-    echo "OK: svooc_tune reloaded (enable=$ENABLE cool=${COOL_HYST:-15} stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-680} led=${BYPASS_LED:-0} smart=${BYPASS_SMART:-1} full=${BYPASS_FULL:-1})"
+    # 注意：必须使用 shell 内建 echo 单次 write() 写入 sysfs；Android Toybox printf '%s\n' 会拆成两次 write()，第二次单独写 "\n" 会导致 int/bool 参数返回 -EINVAL
+    echo "$CFG_STEPS" > "$SVOOC_PARAM/cfg_steps" || { echo "ERR: invalid cfg_steps"; exit 1; }
+    [ -w "$SVOOC_PARAM/cfg_curve" ] && echo "$CFG_CURVE" > "$SVOOC_PARAM/cfg_curve" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/cfg_puc_curve" ] && echo "$CFG_PUC_CURVE" > "$SVOOC_PARAM/cfg_puc_curve" 2>/dev/null || true
+    echo "$PROBE_HOLD_S" > "$SVOOC_PARAM/probe_hold_s" || { echo "ERR: write probe_hold_s failed"; exit 1; }
+    echo "$HYST_TEMP" > "$SVOOC_PARAM/hyst_temp" || { echo "ERR: write hyst_temp failed"; exit 1; }
+    echo "$MAX_SLOPE" > "$SVOOC_PARAM/max_slope" || { echo "ERR: write max_slope failed"; exit 1; }
+    echo "$MAX_SAFE_TEMP" > "$SVOOC_PARAM/max_safe_temp" || { echo "ERR: write max_safe_temp failed"; exit 1; }
+    echo "$BATT_MAX_TEMP" > "$SVOOC_PARAM/batt_max_temp" || { echo "ERR: write batt_max_temp failed"; exit 1; }
+    [ -w "$SVOOC_PARAM/cool_hyst" ] && echo "${COOL_HYST:-15}" > "$SVOOC_PARAM/cool_hyst" 2>/dev/null || true
+    echo "$STOP_SOC" > "$SVOOC_PARAM/stop_soc" || { echo "ERR: write stop_soc failed"; exit 1; }
+    [ -w "$SVOOC_PARAM/ap_max_temp" ] && echo "${AP_MAX_TEMP:-680}" > "$SVOOC_PARAM/ap_max_temp" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/bypass_led_on" ] && echo "${BYPASS_LED:-0}" > "$SVOOC_PARAM/bypass_led_on" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/bypass_smart_chg" ] && echo "${BYPASS_SMART:-1}" > "$SVOOC_PARAM/bypass_smart_chg" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/bypass_full_limit" ] && echo "${BYPASS_FULL:-1}" > "$SVOOC_PARAM/bypass_full_limit" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/ctrl_mode" ] && echo "${CTRL_MODE:-1}" > "$SVOOC_PARAM/ctrl_mode" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/target_temp" ] && echo "${TARGET_TEMP:-425}" > "$SVOOC_PARAM/target_temp" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/pid_profile" ] && echo "${PID_PROFILE:-1}" > "$SVOOC_PARAM/pid_profile" 2>/dev/null || true
+    echo "1" > "$SVOOC_PARAM/reload" || { echo "ERR: kernel reload rejected"; exit 1; }
+    echo "$ENABLE" > "$SVOOC_PARAM/enable" || { echo "ERR: write enable failed"; exit 1; }
+    echo "OK: svooc_tune reloaded (enable=$ENABLE mode=${CTRL_MODE:-1} target=${TARGET_TEMP:-425} prof=${PID_PROFILE:-1} cool=${COOL_HYST:-15} stop_soc=$STOP_SOC ap_max=${AP_MAX_TEMP:-680})"
 }
 
 cmd_svooc_tune_apply() {
@@ -287,17 +300,23 @@ cmd_svooc_tune_apply() {
     _SMART="${12:-1}"
     _FULL="${13:-1}"
     _COOL="${14:-15}"
+    _MODE="${15:-1}"
+    _TARGET="${16:-425}"
+    _PROF="${17:-1}"
     echo "$_EN" | grep -qE '^[01]$' || { echo "ERR: invalid enable"; exit 1; }
     echo "$_LED" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_led"; exit 1; }
     echo "$_SMART" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_smart"; exit 1; }
     echo "$_FULL" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_full"; exit 1; }
+    echo "$_MODE" | grep -qE '^[01]$' || { echo "ERR: invalid ctrl_mode"; exit 1; }
+    echo "$_PROF" | grep -qE '^[012]$' || { echo "ERR: invalid pid_profile"; exit 1; }
     echo "$_STEPS" | grep -qE '^[0-9:,]+$' || { echo "ERR: invalid steps format"; exit 1; }
-    for _n in "$_HOLD" "$_HYST" "$_SLOPE" "$_SAFE" "$_BTEMP" "$_SOC" "$_AP" "$_COOL"; do
+    for _n in "$_HOLD" "$_HYST" "$_SLOPE" "$_SAFE" "$_BTEMP" "$_SOC" "$_AP" "$_COOL" "$_TARGET"; do
         echo "$_n" | grep -qE '^[0-9]+$' || { echo "ERR: non-numeric param"; exit 1; }
     done
     [ "$_SAFE" -ge 350 ] && [ "$_SAFE" -le 500 ] || { echo "ERR: max_safe_temp out of range (350..500)"; exit 1; }
     [ "$_BTEMP" -ge 350 ] && [ "$_BTEMP" -le 550 ] || { echo "ERR: batt_max_temp out of range (350..550)"; exit 1; }
     [ "$_COOL" -ge 0 ] && [ "$_COOL" -le 100 ] || { echo "ERR: cool_hyst out of range (0..100)"; exit 1; }
+    [ "$_TARGET" -ge 350 ] && [ "$_TARGET" -le 470 ] || { echo "ERR: target_temp out of range (350..470)"; exit 1; }
     [ "$_SOC" -ge 1 ] && [ "$_SOC" -le 100 ] || { echo "ERR: stop_soc out of range (1..100)"; exit 1; }
     if [ "$_AP" -ne 0 ]; then
         [ "$_AP" -ge 400 ] && [ "$_AP" -le 850 ] || { echo "ERR: ap_max_temp out of range (0 or 400..850)"; exit 1; }
@@ -317,6 +336,9 @@ AP_MAX_TEMP=$_AP
 BYPASS_LED=$_LED
 BYPASS_SMART=$_SMART
 BYPASS_FULL=$_FULL
+CTRL_MODE=$_MODE
+TARGET_TEMP=$_TARGET
+PID_PROFILE=$_PROF
 EOF
     mv -f "$SVOOC_CONF.tmp" "$SVOOC_CONF"
     if [ -d "$SVOOC_PARAM" ] || [ -f "$SVOOC_KO" ]; then

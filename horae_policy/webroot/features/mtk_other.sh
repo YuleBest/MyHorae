@@ -33,7 +33,7 @@ votable_pick_curr_name() {
 votable_eff_str() {
     ST="/proc/oplus-votable/$1/status"
     [ -r "$ST" ] || { echo ""; return; }
-    grep "effective=" "$ST" 2>/dev/null | head -n 1 | sed 's/.*effective=//; s/type=[^ ]* //; s/[[:space:]]\+/ /g'
+    cat "$ST" 2>/dev/null | grep "effective=" | head -n 1 | sed 's/.*effective=//; s/type=[^ ]* //; s/[[:space:]]\+/ /g'
 }
 
 fpsgo_read_val() {

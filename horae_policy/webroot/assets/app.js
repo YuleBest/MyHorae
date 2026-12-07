@@ -2530,6 +2530,32 @@ async function chgRefreshStatus() {
         if ($('svBypassFullSwitch') && s.sv_full !== undefined) $('svBypassFullSwitch').checked = Number(s.sv_full) === 1;
         if ($('svBypassLedSwitch') && s.sv_led !== undefined) $('svBypassLedSwitch').checked = Number(s.sv_led) === 1;
         if ($('svBypassSmartSwitch') && s.sv_smart !== undefined) $('svBypassSmartSwitch').checked = Number(s.sv_smart) === 1;
+        if ($('svCtrlModeSelect') && s.sv_mode !== undefined) {
+          $('svCtrlModeSelect').value = String(Number(s.sv_mode) === 0 ? 0 : 1);
+          svOnModeChange();
+        }
+        if ($('svTargetTempInput') && s.sv_target_t !== undefined) {
+          const v = svDeciToStr(s.sv_target_t);
+          $('svTargetTempInput').value = v;
+          if ($('svTargetTempSlider')) $('svTargetTempSlider').value = v;
+        }
+        if ($('svPidProfileSelect') && s.sv_pid_prof !== undefined) {
+          $('svPidProfileSelect').value = String(Math.max(0, Math.min(2, Number(s.sv_pid_prof) || 0)));
+        }
+      }
+      const fasTel = $('svFasTelemetry');
+      if (fasTel) {
+        const isFas = Number(s.sv_mode) !== 0;
+        const hasShell = Number(s.shell_temp) > 0;
+        const chTag = hasShell ? '三通道(后壳+电芯+主板)' : '双通道(电芯+主板)';
+        if (loaded && en && isFas && Number(s.usb_online) > 0) {
+          const sl = (Number(s.sv_slope_now || 0) / 10).toFixed(1);
+          const pw = (Number(s.sv_pwr_mw || 0) / 1000).toFixed(1);
+          const ext = Number(s.sv_ext_heat) === 1 ? ' · ⚠️ 外热/游戏让权中' : '';
+          fasTel.textContent = `${chTag} · 温升 ${sl > 0 ? '+' : ''}${sl}°C/分 · 功率 ${pw}W${ext}`;
+        } else {
+          fasTel.textContent = `${chTag} · 自动屏蔽外部软限流（严格保留旁路充电与红线）`;
+        }
       }
     }
     const protoSwitched = chgAutoMatchLiveProto(s);
@@ -3498,6 +3524,32 @@ function svSyncCutoffSlider(sliderId, inputId, val, fromSlider) {
   chgMarkPending();
 }
 
+function svSetCtrlMode(mode, userAction) {
+  const m = Number(mode) === 0 ? 0 : 1;
+  const sel = $('svCtrlModeSelect');
+  if (sel) sel.value = String(m);
+  const btnFas = $('svBtnModeFas');
+  const btnCurve = $('svBtnModeCurve');
+  if (btnFas) btnFas.classList.toggle('active', m === 1);
+  if (btnCurve) btnCurve.classList.toggle('active', m === 0);
+  const fasBox = $('svFasBox');
+  const curveBox = $('svCurveBox');
+  if (fasBox) fasBox.style.display = m === 1 ? 'flex' : 'none';
+  if (curveBox) curveBox.style.display = m === 0 ? 'flex' : 'none';
+  if (m === 0 && typeof chgRenderChart === 'function') {
+    chgRenderChart();
+  }
+  if (userAction) {
+    _svTuneUserEditing = true;
+    chgMarkPending();
+  }
+}
+
+function svOnModeChange() {
+  const sel = $('svCtrlModeSelect');
+  svSetCtrlMode(sel ? sel.value : 1, false);
+}
+
 async function svoocTuneToggle(checked) {
   await svoocTuneApply(checked ? 1 : 0);
 }
@@ -3517,11 +3569,14 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   const bypassLed = $('svBypassLedSwitch')?.checked ? 1 : 0;
   const bypassSmart = $('svBypassSmartSwitch') ? ($('svBypassSmartSwitch').checked ? 1 : 0) : 1;
   const bypassFull = $('svBypassFullSwitch') ? ($('svBypassFullSwitch').checked ? 1 : 0) : 1;
+  const ctrlMode = $('svCtrlModeSelect') ? (parseInt($('svCtrlModeSelect').value, 10) === 0 ? 0 : 1) : 1;
+  const targetT = $('svTargetTempInput') ? svReadDeci('svTargetTempInput') : 425;
+  const pidProf = $('svPidProfileSelect') ? parseInt($('svPidProfileSelect').value, 10) : 1;
 
   if (!/^[0-9:,]+$/.test(steps)) {
     throw new Error('阶梯格式错误（壳温单位 0.1°C），示例: 405:22,415:18,425:15,435:12');
   }
-  if ([hold, hyst, slope, safeT, battT, coolHyst, stopSoc, apMax].some(v => isNaN(v))) {
+  if ([hold, hyst, slope, safeT, battT, coolHyst, stopSoc, apMax, targetT, pidProf].some(v => isNaN(v))) {
     throw new Error('请填写完整的安全截止参数');
   }
   // 与内核 clamp 边界保持一致，超界直接拦下而不是让它静默截断后与 UI 显示不一致
@@ -3531,6 +3586,9 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   if (safeT < 350 || safeT > 500) svRangeErrs.push(`壳温退回红线需在 35.0~50.0°C (当前 ${svDeciToStr(safeT)})`);
   if (battT < 380 || battT > 520) svRangeErrs.push(`电芯退回红线需在 38.0~52.0°C (当前 ${svDeciToStr(battT)})`);
   if (coolHyst < 0 || coolHyst > 100) svRangeErrs.push(`过温冷却回差需在 0.0~10.0°C (当前 ${svDeciToStr(coolHyst)})`);
+  if (targetT < 350 || targetT > 470) svRangeErrs.push(`目标稳态温度需在 35.0~47.0°C (当前 ${svDeciToStr(targetT)})`);
+  if (targetT > safeT - 5) svRangeErrs.push(`目标稳态温度需至少低于壳温截止红线 0.5°C`);
+  if (pidProf < 0 || pidProf > 2) svRangeErrs.push(`闭环阻尼档位非法 (${pidProf})`);
   if (hold < 2 || hold > 120) svRangeErrs.push(`升档稳态等待需在 2~120 秒 (当前 ${hold})`);
   if (stopSoc < 1 || stopSoc > 100) svRangeErrs.push(`高电量退回需在 1~100% (当前 ${stopSoc})`);
   if (apMax !== 0 && (apMax < 450 || apMax > 750)) svRangeErrs.push(`主板温区放行上限需为 0(关闭) 或 45.0~75.0°C (当前 ${svDeciToStr(apMax)})`);
@@ -3538,14 +3596,15 @@ async function svoocTuneApplyCore(forceEnable, silent) {
     throw new Error(svRangeErrs.join('；'));
   }
   const out = await chgKsuExec(
-    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull} ${coolHyst}`
+    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull} ${coolHyst} ${ctrlMode} ${targetT} ${pidProf}`
   );
   _svTuneUserEditing = false;
   if (out && out.includes('ERR:')) {
     throw new Error(out.trim());
   }
   if (!silent) {
-    toast(`SVOOC 控温曲线已热加载 (启用=${en}, 放宽满电=${bypassFull}, 忽略亮屏=${bypassLed}, 忽略慢充=${bypassSmart})`);
+    const modeLabel = ctrlMode === 1 ? `FAS闭环(目标=${svDeciToStr(targetT)}°C)` : '曲线直控';
+    toast(`SVOOC 内核控温已热加载 (启用=${en}, 模式=${modeLabel})`);
   }
 }
 
@@ -3779,13 +3838,15 @@ async function chgSaveAndReload() {
     const svCard = $('svoocTuneCard');
     if (svCard && svCard.style.display !== 'none') {
       let svApplied = true;
+      let svErr = '';
       try {
         await svoocTuneApplyCore(undefined, true);
       } catch (e) {
         svApplied = false;
-        logOut('控温参数未应用: ' + e.message);
+        svErr = e && e.message ? e.message : '参数校验或驱动加载失败';
+        logOut('控温参数未应用: ' + svErr);
       }
-      toast(svApplied ? '已部署充电曲线与内核控温参数' : '曲线已保存；内核控温参数不完整，未应用');
+      toast(svApplied ? '已部署充电曲线与内核控温参数' : `曲线已保存；内核控温未应用: ${svErr}`);
     } else {
       toast('已保存普通充电曲线');
     }

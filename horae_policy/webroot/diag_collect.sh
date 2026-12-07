@@ -292,7 +292,7 @@ sec "6. CHARGING, THERMAL & VOTABLE SNAPSHOT"
     for _v in COOL_DOWN VOOC_CURR PPS_CURR UFCS_CURR WIRED_FCC FCC VOOC_DISABLE VOOC_NOT_ALLOW; do
         if [ -d "/proc/oplus-votable/$_v" ]; then
             echo "[$_v]"
-            [ -r "/proc/oplus-votable/$_v/status" ] && head -n 20 "/proc/oplus-votable/$_v/status" 2>/dev/null
+            [ -r "/proc/oplus-votable/$_v/status" ] && cat "/proc/oplus-votable/$_v/status" 2>/dev/null | head -n 20
         fi
     done
     echo "--- horae / charger / thermal processes ---"

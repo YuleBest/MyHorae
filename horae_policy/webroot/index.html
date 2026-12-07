@@ -516,6 +516,46 @@
         <input type="hidden" id="svStepsInput" value="405:22,415:18,425:15,435:12">
 
         <div class="slider-box" style="margin:0;display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span style="font-size:12px;color:var(--md-on-surface-variant)" title="左右切换控温模式：FAS 闭环根据温度与温升斜率平滑调流；曲线直控按下方折线表执行">控温调度模式</span>
+            <input type="hidden" id="svCtrlModeSelect" value="1">
+            <div class="md-seg-switch" id="svModeSegWrap" title="左右切换 FAS 闭环平滑控温 或 温控曲线直控">
+              <button type="button" class="md-seg-opt active" id="svBtnModeFas" onclick="svSetCtrlMode(1, true)">
+                <span class="seg-dot"></span>
+                <span>FAS 闭环</span>
+              </button>
+              <button type="button" class="md-seg-opt" id="svBtnModeCurve" onclick="svSetCtrlMode(0, true)">
+                <span class="seg-dot"></span>
+                <span>温控曲线</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="svFasBox" style="display:flex;flex-direction:column;gap:8px;padding:8px 10px;border-radius:10px;background:color-mix(in srgb, var(--md-primary) 7%, transparent);border:1px solid color-mix(in srgb, var(--md-primary) 22%, transparent)">
+            <div>
+              <div class="slider-top" style="gap:8px">
+                <span style="font-size:12px;color:var(--md-on-surface)" title="有拟合壳温时按后壳温+电芯+主板三通道融合；无拟合壳温时自动按电芯+主板双通道控温">目标稳态温度</span>
+                <div style="display:flex;align-items:center;gap:4px">
+                  <input type="number" id="svTargetTempInput" class="num-input" style="width:62px;padding:2px 6px" value="42.5" min="35" max="47" step="0.1" oninput="svSyncCutoffSlider('svTargetTempSlider','svTargetTempInput',this.value,false)">
+                  <span style="font-size:11.5px;color:var(--md-on-surface-variant)">°C</span>
+                </div>
+              </div>
+              <input type="range" id="svTargetTempSlider" class="md-slider" min="35" max="47" step="0.5" value="42.5" oninput="svSyncCutoffSlider('svTargetTempSlider','svTargetTempInput',this.value,true)">
+              <div class="slider-ticks"><span>35°C (凉爽)</span><span>42.5°C</span><span>47°C (极限)</span></div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <span style="font-size:12px;color:var(--md-on-surface-variant)" title="控制升温前瞻阻尼与爬坡速度：温柔护电池、均衡最佳能效比、激进低温快冲">闭环阻尼策略</span>
+              <select id="svPidProfileSelect" class="num-input" style="width:auto;min-width:130px;padding:3px 8px;font-size:12px" onchange="chgMarkPending()">
+                <option value="0">温柔 (Eco)</option>
+                <option value="1" selected>均衡 (Balanced)</option>
+                <option value="2">激进 (Turbo)</option>
+              </select>
+            </div>
+
+            <div id="svFasTelemetry" style="font-size:11px;color:var(--md-on-surface-variant);line-height:1.45">闭环待机 · 自动屏蔽外部软限流（严格保留旁路充电与红线）</div>
+          </div>
+
           <div>
             <div class="slider-top" style="gap:8px">
               <span style="font-size:12px;color:var(--md-on-surface-variant)" title="拟合壳温达到此红线时退出接管并交回原厂">拟合壳温截止</span>
@@ -577,6 +617,7 @@
           </div>
         </div>
 
+        <div id="svCurveBox" style="display:none;flex-direction:column;gap:8px">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
           <span style="font-size:12px;color:var(--md-on-surface-variant)">极速充电曲线数据源</span>
           <div class="md-seg-switch" title="点击切换当前自定义曲线或原厂极速充电基准曲线">
@@ -630,13 +671,14 @@
           </div>
           <div class="node-panel" id="chgNodePanel"></div>
         </div>
+        </div>
 
         <input type="hidden" id="svHoldInput" value="12">
         <input type="hidden" id="svHystInput" value="0.4">
         <input type="hidden" id="svSlopeInput" value="1.5">
         <div style="display:flex;flex-direction:column;gap:6px;padding:6px 8px;border-radius:10px;background:var(--md-surface-container-low)">
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">
-            <span style="font-size:12px">条件放宽满电限流 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(低电压 &lt; 4.30V 时解除 full_limit 6W 锁死，恒压段自动放行)</span></span>
+            <span style="font-size:12px">条件放宽满电限流 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(低电压 &lt; 4.38V 时解除 full_limit 6W 锁死，恒压段自动放行)</span></span>
             <input type="checkbox" id="svBypassFullSwitch" checked onchange="chgMarkPending()" style="accent-color:var(--md-primary);width:16px;height:16px">
           </label>
           <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">

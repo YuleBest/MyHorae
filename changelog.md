@@ -1,3 +1,14 @@
+## v3.6
+
+- **全新 IPA/FAS 闭环平滑控温模式（默认启用，支持左右滑块一键切换「FAS 闭环 / 温控曲线」）**：
+  - 借鉴 Linux 内核 `power_allocator` 非对称 PID 与 Pixel Thermal HAL 多传感器融合思路，在 `svooc_tune.ko` 内实现纯整数零浮点闭环控温；支持自定义「目标稳态温度」（默认 `42.5°C`，35.0~47.0°C）与「温柔 / 均衡 / 激进」三档阻尼策略
+  - **多通道自适应融合**：有拟合壳温机型自动按「后壳温 + 电芯 + 主板」三通道取最小热裕量；无拟合壳温机型自动按「电芯 + 主板」双通道控温；同时接入 SVOOC/VOOC (`voocphy_pre`) 与 PPS/UFCS (`puc_ret`)
+  - **12s 滑窗温升斜率前瞻 & 外部热扰动（发热/功率比 $k_{\text{obs}}$）自适应**：边玩大型游戏边充时自动识别 SoC 外部高热源，下个窗口期加速让出热预算并冻结升档；退出游戏后快速恢复满血快充；内置执行器饱和 Anti-Windup 防积分空转
+  - **全链路外部软限流隔离 + 严格保留旁路充电与红线**：闭环模式下自动放行 `COOL_DOWN/USER_VOTER`、`LED_ON_VOTER`、`BCC_VOTER`、`SLOW_CHG_VOTER` 并恢复 `cgcl_ret()` 协同抬高（只升不降）；修正 `psy_poll_fn()` 旁路充电识别（`NOT_CHARGING` / `FULL` 不再误判为充电中），严格保留旁路充电、80% 高电量退回（`stop_soc`）、壳温/电芯/主板红线与 `cool_hyst` 冷却回差；`VOOCPHY_CV_GUARD_MV` 调整为 `4380mV`
+- **修复 5.15 内核与 Android 14 Toybox 兼容性问题**：
+  - 修复部分 5.15 机型（如一加 Ace 3 `PJE110`）直接用 `grep`/`awk`/`head` 打开 `/proc/oplus-votable/*/status` 触发内核卡死重启的问题（全库统一改为 `cat ... |` 管道读取）
+  - 修复 Android 14 Toybox `printf '%s\n'` 写 sysfs 拆包两次 `write()` 导致 `probe_hold_s` 等整数参数返回 `-EINVAL` 的问题（改为 shell 内建 `echo` 单次原子写入），并修复 WebUI 部署失败时错误吞并异常显示“参数不完整”的提示
+
 ## v3.5
 
 - **安装期纯用户态驱动预检 (`ko_probe`) 与清单门禁**：

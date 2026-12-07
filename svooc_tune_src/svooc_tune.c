@@ -36,7 +36,7 @@
 #define CGCL_MAX_ROWS 16
 #define MAX_CFG_STEPS 8
 #define MAX_CURVE_PTS 24
-#define VOOCPHY_CV_GUARD_MV 4300
+#define VOOCPHY_CV_GUARD_MV 4380
 
 static inline bool kaddr_valid(unsigned long p)
 {
@@ -819,6 +819,9 @@ struct tune_cfg {
 	int batt_max_temp;  /* 真实电池温度兜底红线 (0.1°C) */
 	int cool_hyst;      /* 触顶后冷却回差：降温该幅度后才恢复接管 (0.1°C, 0=关闭) */
 	int stop_soc;       /* 高电量退出接管阈值 (%, 100=不按电量退出) */
+	int ctrl_mode;      /* 0 = 曲线直控, 1 = IPA/FAS 闭环平滑控温 */
+	int target_temp;    /* 闭环稳态目标温度 (0.1°C, 默认 425 = 42.5°C) */
+	int pid_profile;    /* 闭环阻尼档位: 0=温柔(Eco), 1=均衡(Balanced), 2=激进(Turbo) */
 };
 
 static struct tune_cfg g_active_cfg = {
@@ -836,6 +839,9 @@ static struct tune_cfg g_active_cfg = {
 	.batt_max_temp = 470,
 	.cool_hyst = 15,
 	.stop_soc = 80,
+	.ctrl_mode = 1,
+	.target_temp = 425,
+	.pid_profile = 1,
 };
 
 static bool enable;
@@ -894,7 +900,19 @@ MODULE_PARM_DESC(bypass_smart_chg, "ignore BCC_VOTER / SLOW_CHG_VOTER smart/nigh
 
 static bool bypass_full_limit = true;
 module_param(bypass_full_limit, bool, 0644);
-MODULE_PARM_DESC(bypass_full_limit, "conditionally relax voocphy full_limit when vbat < 4300mV and below redlines (default 1)");
+MODULE_PARM_DESC(bypass_full_limit, "conditionally relax voocphy full_limit when vbat < 4380mV and below redlines (default 1)");
+
+static int ctrl_mode = 1;
+module_param(ctrl_mode, int, 0644);
+MODULE_PARM_DESC(ctrl_mode, "0 = curve direct control, 1 = IPA/FAS closed-loop smooth thermal control (default 1)");
+
+static int target_temp = 425;
+module_param(target_temp, int, 0644);
+MODULE_PARM_DESC(target_temp, "closed-loop target steady temperature in 0.1C (350..470, default 425 = 42.5C)");
+
+static int pid_profile = 1;
+module_param(pid_profile, int, 0644);
+MODULE_PARM_DESC(pid_profile, "closed-loop PID damping profile: 0=eco, 1=balanced (default), 2=turbo");
 
 static char cfg_curve[384] = "";
 module_param_string(cfg_curve, cfg_curve, sizeof(cfg_curve), 0644);
@@ -938,12 +956,211 @@ static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
 static atomic_t g_vbat_valid = ATOMIC_INIT(0);
 static atomic64_t g_vbat_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
+static atomic_t g_cached_ap_temp = ATOMIC_INIT(0);
+static atomic64_t g_ap_ts_ns = ATOMIC64_INIT(0);
+static atomic_t g_cached_ibat_ma = ATOMIC_INIT(0);
+static atomic_t g_cached_pwr_mw = ATOMIC_INIT(0);
 static atomic_t g_cached_charging = ATOMIC_INIT(0);
 static atomic_t g_psy_valid = ATOMIC_INIT(0);
 static atomic_t sm_stemp_latched = ATOMIC_INIT(0);
 static atomic_t sm_btemp_latched = ATOMIC_INIT(0);
 static atomic_t stat_calls = ATOMIC_INIT(0);
 static atomic_t stat_overrides = ATOMIC_INIT(0);
+
+/* IPA/FAS 闭环平滑控温状态（由 tune_lock 保护，纯整数定点运算） */
+#define FAS_WIN_N 6
+struct fas_sample {
+	u64 ts_ns;
+	int stemp; /* 0.1C, <=0 表示无拟合壳温 */
+	int btemp; /* 0.1C */
+};
+
+static struct fas_sample fas_ring[FAS_WIN_N];
+static int fas_ring_head;
+static int fas_ring_cnt;
+static u64 fas_last_ts_ns;
+static int fas_out_ma;     /* 高精度内部输出 (mA, 800..12000) */
+static int fas_err_int;    /* 抗饱和积分项 (0.1C * 步数, clamp [-600, 600]) */
+static int fas_slope;      /* 当前 12s 滑窗主导温升斜率 (0.1C/min) */
+static bool fas_ext_heat;  /* 外部热扰动标志（如边玩大型游戏边充） */
+
+static void fas_reset_locked(void)
+{
+	fas_ring_head = 0;
+	fas_ring_cnt = 0;
+	fas_last_ts_ns = 0;
+	fas_out_ma = 0;
+	fas_err_int = 0;
+	fas_slope = 0;
+	fas_ext_heat = false;
+}
+
+static void fas_push_sample_locked(u64 now_ns, int raw_stemp, int btemp)
+{
+	struct fas_sample *oldest;
+	u64 dt_ns;
+	int dt_s, sl_s = 0, sl_b = 0;
+
+	if (fas_ring_cnt > 0) {
+		int prev_idx = (fas_ring_head + FAS_WIN_N - 1) % FAS_WIN_N;
+
+		if (now_ns < fas_ring[prev_idx].ts_ns ||
+		    (now_ns - fas_ring[prev_idx].ts_ns) < 1800000000ULL)
+			return;
+	}
+	fas_ring[fas_ring_head].ts_ns = now_ns;
+	fas_ring[fas_ring_head].stemp = raw_stemp;
+	fas_ring[fas_ring_head].btemp = btemp;
+	fas_ring_head = (fas_ring_head + 1) % FAS_WIN_N;
+	if (fas_ring_cnt < FAS_WIN_N)
+		fas_ring_cnt++;
+
+	if (fas_ring_cnt < 2) {
+		fas_slope = 0;
+		return;
+	}
+	oldest = &fas_ring[(fas_ring_head + FAS_WIN_N - fas_ring_cnt) % FAS_WIN_N];
+	if (now_ns <= oldest->ts_ns)
+		return;
+	dt_ns = now_ns - oldest->ts_ns;
+	dt_s = (int)(dt_ns / 1000000000ULL);
+	if (dt_s < 2)
+		return;
+
+	sl_b = ((btemp - oldest->btemp) * 60) / dt_s;
+	if (raw_stemp > 0 && raw_stemp <= 750 && oldest->stemp > 0 && oldest->stemp <= 750) {
+		sl_s = ((raw_stemp - oldest->stemp) * 60) / dt_s;
+		fas_slope = (sl_s > sl_b) ? sl_s : sl_b;
+	} else {
+		fas_slope = sl_b;
+	}
+	fas_slope = clamp(fas_slope, -100, 150);
+}
+
+/*
+ * IPA/FAS 非对称 PID 闭环单步计算（调用方已持有 tune_lock）
+ * 返回值: 目标电流（100mA 档位，已按 hw_cap_100 限幅）
+ */
+static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
+			   int cur_max_100, int hw_cap_100)
+{
+	bool has_shell = (raw_stemp > 0 && raw_stemp <= 750);
+	int tgt_main, tgt_batt, tgt_ap, e, e_batt, e_ap;
+	int ap_t, ap_ceil, pwr_mw, pwr_w, ibat_ma;
+	u64 ap_ts;
+	int k_pu, k_po, k_i, k_d, slew_up, slew_dn;
+	int p_term, d_term, i_term, delta_ma, hw_cap_ma;
+	int prof;
+
+	hw_cap_ma = clamp(hw_cap_100, 8, 120) * 100;
+	fas_push_sample_locked(now_ns, raw_stemp, btemp);
+
+	if (fas_out_ma <= 0) {
+		int init_100 = (cur_max_100 >= 8 && cur_max_100 <= hw_cap_100) ?
+			       cur_max_100 : hw_cap_100;
+		fas_out_ma = init_100 * 100;
+		fas_last_ts_ns = now_ns;
+		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
+	}
+
+	/* 最小控制周期 2s，避免高频 voocphy 回调导致过度积分与抖动 */
+	if (fas_last_ts_ns != 0 && now_ns >= fas_last_ts_ns &&
+	    (now_ns - fas_last_ts_ns) < 2000000000ULL) {
+		if (fas_out_ma > hw_cap_ma)
+			fas_out_ma = hw_cap_ma;
+		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
+	}
+	fas_last_ts_ns = now_ns;
+
+	/* 1. 多通道最小热裕量融合（有拟合壳温用三通道，无拟合壳温自动退化为电芯+主板双通道） */
+	tgt_main = clamp(g_active_cfg.target_temp, 350, 470);
+	if (tgt_main > g_active_cfg.max_safe_temp - 5)
+		tgt_main = g_active_cfg.max_safe_temp - 5;
+
+	if (has_shell) {
+		e = tgt_main - raw_stemp;
+		tgt_batt = tgt_main + 10;
+		if (tgt_batt > g_active_cfg.batt_max_temp - 15)
+			tgt_batt = g_active_cfg.batt_max_temp - 15;
+		e_batt = tgt_batt - btemp;
+		if (e_batt < e)
+			e = e_batt;
+	} else {
+		tgt_batt = tgt_main;
+		if (tgt_batt > g_active_cfg.batt_max_temp - 10)
+			tgt_batt = g_active_cfg.batt_max_temp - 10;
+		e = tgt_batt - btemp;
+	}
+
+	ap_ceil = READ_ONCE(ap_max_temp);
+	ap_t = atomic_read(&g_cached_ap_temp);
+	ap_ts = (u64)atomic64_read(&g_ap_ts_ns);
+	if (ap_ceil > 0 && ap_t > 100 && ap_t <= 1050 &&
+	    ap_ts != 0 && now_ns >= ap_ts && (now_ns - ap_ts) < 15000000000ULL) {
+		tgt_ap = clamp(ap_ceil - 40, 420, 710);
+		e_ap = (tgt_ap - ap_t) / 3;
+		if (e_ap < e)
+			e = e_ap;
+	}
+
+	/* 2. 表观发热/功率比 k_obs 检测外部热扰动（例如边玩大型游戏边充） */
+	pwr_mw = atomic_read(&g_cached_pwr_mw);
+	pwr_w = pwr_mw / 1000;
+	if (pwr_w < 5)
+		pwr_w = 5;
+	if (fas_slope >= 12 && ((fas_slope * 100) / pwr_w) >= 75) {
+		fas_ext_heat = true;
+	} else if (fas_ext_heat && fas_slope <= 3 && e >= 5) {
+		fas_ext_heat = false;
+		if (fas_err_int < 0)
+			fas_err_int /= 2;
+	}
+
+	/* 3. 按预设档位选择非对称 PID 增益 (Eco / Balanced / Turbo) */
+	prof = clamp(g_active_cfg.pid_profile, 0, 2);
+	if (prof == 0) {
+		k_pu = 12; k_po = 28; k_i = 2; k_d = 18;
+		slew_up = 100; slew_dn = 300;
+	} else if (prof == 2) {
+		k_pu = 28; k_po = 42; k_i = 4; k_d = 10;
+		slew_up = 300; slew_dn = 300;
+	} else {
+		k_pu = 18; k_po = 36; k_i = 3; k_d = 14;
+		slew_up = 200; slew_dn = 300;
+	}
+
+	p_term = (e >= 0) ? (k_pu * e) : (k_po * e);
+	d_term = -k_d * fas_slope;
+
+	/* 4. 抗饱和条件积分（integral_cutoff = ±2.5C + 执行器饱和检测 Anti-Windup） */
+	ibat_ma = atomic_read(&g_cached_ibat_ma);
+	if (e >= -25 && e <= 25) {
+		bool sat_up = (e > 0) &&
+			      (fas_out_ma >= hw_cap_ma ||
+			       (ibat_ma > 500 && ibat_ma + 1500 < fas_out_ma));
+		bool sat_dn = (e < 0) && (fas_out_ma <= 800);
+
+		if (!sat_up && !sat_dn)
+			fas_err_int = clamp(fas_err_int + e, -600, 600);
+	} else if (e < -25 && fas_err_int > 0) {
+		fas_err_int = 0;
+	}
+	i_term = (k_i * fas_err_int) / 4;
+
+	delta_ma = (p_term + d_term + i_term) / 2;
+
+	/* 5. 外部热扰动与超温保护下的非对称步进限幅 */
+	if (fas_ext_heat) {
+		slew_up = 0;
+		slew_dn *= 2;
+	}
+	if (e < -15 && slew_dn < 500)
+		slew_dn = 500;
+
+	delta_ma = clamp(delta_ma, -slew_dn, slew_up);
+	fas_out_ma = clamp(fas_out_ma + delta_ma, 800, hw_cap_ma);
+	return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
+}
 
 static struct delayed_work psy_poll_dw;
 static atomic_t g_unloading = ATOMIC_INIT(0);
@@ -978,7 +1195,10 @@ static void psy_poll_fn(struct work_struct *work)
 {
 	struct power_supply *psy;
 	union power_supply_propval val;
-	bool got_soc = false, got_temp = false, got_vbat = false, charging = false;
+	bool got_soc = false, got_temp = false, got_vbat = false, got_status = false;
+	bool charging = false;
+	int cur_vbat = 4500, cur_ibat = 0;
+	unsigned long flags;
 
 	if (!READ_ONCE(enable))
 		return;
@@ -999,14 +1219,26 @@ static void psy_poll_fn(struct work_struct *work)
 			if (mv > 5500)
 				mv /= 2;
 			if (mv >= 2500 && mv <= 5000) {
+				cur_vbat = mv;
 				atomic_set(&g_cached_vbat, mv);
 				atomic64_set(&g_vbat_ts_ns, (s64)ktime_get_boottime_ns());
 				got_vbat = true;
 			}
 		}
-		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_STATUS, &val) == 0 &&
-		    val.intval == POWER_SUPPLY_STATUS_CHARGING) {
-			charging = true;
+		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_NOW, &val) == 0) {
+			int ma = val.intval;
+
+			if (ma < 0)
+				ma = -ma;
+			if (ma > 50000)
+				ma /= 1000;
+			if (ma <= 30000)
+				cur_ibat = ma;
+		}
+		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_STATUS, &val) == 0) {
+			got_status = true;
+			if (val.intval == POWER_SUPPLY_STATUS_CHARGING)
+				charging = true;
 		}
 		power_supply_put(psy);
 	}
@@ -1017,7 +1249,8 @@ static void psy_poll_fn(struct work_struct *work)
 		atomic_set(&g_vbat_valid, 1);
 	}
 
-	if (!charging) {
+	/* 仅在无法读取 battery/status 时回退检查 usb/online；若明确为 NOT_CHARGING/FULL（旁路充电或满电停充）绝不误判为充电中 */
+	if (!got_status && !charging) {
 		psy = power_supply_get_by_name("usb");
 		if (psy) {
 			if (power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val) == 0 &&
@@ -1027,6 +1260,8 @@ static void psy_poll_fn(struct work_struct *work)
 		}
 	}
 
+	atomic_set(&g_cached_ibat_ma, charging ? cur_ibat : 0);
+	atomic_set(&g_cached_pwr_mw, (charging && got_vbat) ? ((cur_vbat * cur_ibat) / 1000) : 0);
 	atomic_set(&g_cached_charging, charging ? 1 : 0);
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
 
@@ -1034,6 +1269,9 @@ static void psy_poll_fn(struct work_struct *work)
 		atomic_set(&sm_stemp_latched, 0);
 		atomic_set(&sm_btemp_latched, 0);
 		atomic_set(&g_cached_shell_temp, 0);
+		tune_lock(&flags);
+		fas_reset_locked();
+		tune_unlock(flags);
 	} else if (got_temp) {
 		int st = atomic_read(&g_cached_shell_temp);
 		int bt = atomic_read(&g_cached_btemp);
@@ -1051,6 +1289,7 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 {
 	bool v = false;
 	int ret;
+	unsigned long flags;
 
 	if (atomic_read(&g_unloading))
 		return -EBUSY;
@@ -1066,7 +1305,12 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		atomic_set(&g_psy_valid, 0);
 		atomic_set(&g_cached_charging, 0);
 		atomic_set(&g_cached_vbat, 4500);
+		atomic_set(&g_cached_ibat_ma, 0);
+		atomic_set(&g_cached_pwr_mw, 0);
 		atomic_set(&g_vbat_valid, 0);
+		tune_lock(&flags);
+		fas_reset_locked();
+		tune_unlock(flags);
 	}
 	return 0;
 }
@@ -1243,6 +1487,11 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	next.batt_max_temp = clamp(READ_ONCE(batt_max_temp), 380, 520);
 	next.cool_hyst = clamp(READ_ONCE(cool_hyst), 0, 100);
 	next.stop_soc = clamp(READ_ONCE(stop_soc), 1, 100);
+	next.ctrl_mode = clamp(READ_ONCE(ctrl_mode), 0, 1);
+	next.target_temp = clamp(READ_ONCE(target_temp), 350, 470);
+	if (next.target_temp > next.max_safe_temp - 5)
+		next.target_temp = next.max_safe_temp - 5;
+	next.pid_profile = clamp(READ_ONCE(pid_profile), 0, 2);
 
 	tune_lock(&flags);
 	if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level <= 100) {
@@ -1265,9 +1514,11 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	sm_last_slope = 0;
 	sm_slope_ready = false;
 	sm_last_temp_ts_ns = 0;
+	fas_reset_locked();
 	tune_unlock(flags);
 
-	pr_info("svooc_tune: hot-reloaded (%d steps, sv_curve=%d, puc_curve=%d, safe_max=%d, batt_max=%d, cool=%d, stop_soc=%d, full=%d)\n",
+	pr_info("svooc_tune: hot-reloaded (mode=%d target=%d prof=%d steps=%d sv_curve=%d puc_curve=%d safe_max=%d batt_max=%d cool=%d stop_soc=%d full=%d)\n",
+		next.ctrl_mode, next.target_temp, next.pid_profile,
 		next.n_steps, next_sv.n_pts, next_puc.n_pts,
 		next.max_safe_temp, next.batt_max_temp, next.cool_hyst, next.stop_soc,
 		READ_ONCE(bypass_full_limit) ? 1 : 0);
@@ -1295,19 +1546,25 @@ static int status_get(char *buf, const struct kernel_param *kp)
 	int n = 0;
 	unsigned long flags;
 	int ready, min_l, max_l, smax, idx, ltemp, lout;
+	int cmode, ttemp, pprof, fslope, fext;
 
 	tune_lock(&flags);
 	{
 		const struct cgcl_bounds *b = g_cgcl.bounds.ready ? &g_cgcl.bounds : &g_puc.bounds;
 
-		ready = (b->ready || (voocphy_kp_ok && g_svooc_curve.n_pts > 0)) ? 1 : 0;
+		cmode = g_active_cfg.ctrl_mode;
+		ttemp = g_active_cfg.target_temp;
+		pprof = g_active_cfg.pid_profile;
+		ready = (b->ready || (voocphy_kp_ok && (cmode == 1 || g_svooc_curve.n_pts > 0))) ? 1 : 0;
 		min_l = b->min_level;
 		max_l = b->max_level;
 		smax = b->safe_temp_max;
 	}
-	idx = (voocphy_kp_ok && g_svooc_curve.n_pts > 0) ? vp_cur_idx : sm_cur_idx;
+	idx = (voocphy_kp_ok && (cmode == 1 || g_svooc_curve.n_pts > 0)) ? vp_cur_idx : sm_cur_idx;
 	ltemp = sm_last_temp;
 	lout = sm_last_out;
+	fslope = fas_slope;
+	fext = fas_ext_heat ? 1 : 0;
 	tune_unlock(flags);
 
 	n += int_str(buf + n, (kp_ok || puc_kp_ok || voocphy_kp_ok) ? 1 : 0);
@@ -1329,6 +1586,18 @@ static int status_get(char *buf, const struct kernel_param *kp)
 	n += int_str(buf + n, atomic_read(&stat_calls));
 	buf[n++] = ' ';
 	n += int_str(buf + n, atomic_read(&stat_overrides));
+	buf[n++] = ' ';
+	n += int_str(buf + n, cmode);
+	buf[n++] = ' ';
+	n += int_str(buf + n, ttemp);
+	buf[n++] = ' ';
+	n += int_str(buf + n, pprof);
+	buf[n++] = ' ';
+	n += int_str(buf + n, fslope);
+	buf[n++] = ' ';
+	n += int_str(buf + n, atomic_read(&g_cached_pwr_mw));
+	buf[n++] = ' ';
+	n += int_str(buf + n, fext);
 	buf[n++] = '\n';
 	return n;
 }
@@ -1519,9 +1788,49 @@ static int strategy_ret_common(struct cgcl_ctx *ctx, struct pt_regs *regs,
 
 static int cgcl_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
-	if (voocphy_kp_ok && READ_ONCE(g_svooc_curve.n_pts) > 0)
+	struct cgcl_ctx *ctx = (struct cgcl_ctx *)ri->data;
+
+	if (voocphy_kp_ok &&
+	    (READ_ONCE(g_active_cfg.ctrl_mode) == 1 || READ_ONCE(g_svooc_curve.n_pts) > 0)) {
+		int ret = (int)regs->regs[0];
+		int soc, btemp, stemp, stop_s, want = 0;
+		s32 cur;
+		unsigned long flags;
+
+		if (ret < 0 || !kaddr_valid(ctx->out_ptr) || (ctx->out_ptr & 3))
+			return 0;
+		if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
+			return 0;
+		soc = atomic_read(&g_cached_soc);
+		btemp = atomic_read(&g_cached_btemp);
+		stemp = atomic_read(&g_cached_shell_temp);
+		if (stemp <= 0 || stemp > 750)
+			stemp = btemp;
+		stop_s = READ_ONCE(g_active_cfg.stop_soc);
+		if (stop_s < 100 && (soc >= stop_s || (READ_ONCE(sm_soc_latched) && soc > stop_s - 3)))
+			return 0;
+		if (temp_cooldown_active(stemp, btemp))
+			return 0;
+
+		cur = READ_ONCE(*(s32 *)ctx->out_ptr);
+		if (cur <= 0)
+			return 0;
+		tune_lock(&flags);
+		if (g_cgcl.bounds.ready) {
+			if (g_cgcl.bounds.max_level <= 100)
+				want = g_cgcl.bounds.max_level;
+			else if (sm_last_out > 0)
+				want = min(sm_last_out * 100, g_cgcl.bounds.max_level);
+		}
+		tune_unlock(flags);
+		/* 协同放行：仅在原厂上游档位偏低时向上抬高，绝不反向压低 */
+		if (want > cur) {
+			WRITE_ONCE(*(s32 *)ctx->out_ptr, want);
+			atomic_inc(&stat_overrides);
+		}
 		return 0;
-	return strategy_ret_common((struct cgcl_ctx *)ri->data, regs, &g_cgcl, false);
+	}
+	return strategy_ret_common(ctx, regs, &g_cgcl, false);
 }
 
 static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
@@ -1574,7 +1883,27 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	    temp_cooldown_active(temp, btemp) ||
 	    (g_cgcl.bounds.ready && temp >= g_cgcl.bounds.safe_temp_max)) {
 		puc_cur_idx = -1;
+		fas_reset_locked();
 		tune_unlock(flags);
+		return 0;
+	}
+	if (g_active_cfg.ctrl_mode == 1) {
+		int raw_st = atomic_read(&g_cached_shell_temp);
+		int hw_cap_100, t100;
+
+		max_ma = g_puc_seen_max_ma > 3000 ? g_puc_seen_max_ma : 5000;
+		if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level > 100 &&
+		    max_ma > g_cgcl.bounds.max_level)
+			max_ma = g_cgcl.bounds.max_level;
+		hw_cap_100 = clamp((max_ma + 50) / 100, 8, 120);
+		t100 = fas_step_locked(now_ns, raw_st, btemp, (cur_ma + 50) / 100, hw_cap_100);
+		target_ma = clamp(t100 * 100, 500, max_ma);
+		sm_last_out = t100;
+		tune_unlock(flags);
+		if (target_ma > 0 && target_ma != cur_ma) {
+			WRITE_ONCE(*(s32 *)ctx->out_ptr, target_ma);
+			atomic_inc(&stat_overrides);
+		}
 		return 0;
 	}
 	if (g_puc_curve.n_pts > 0 || g_svooc_curve.n_pts > 0) {
@@ -1640,8 +1969,8 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	unsigned long chip = (unsigned long)regs->regs[0];
 	unsigned long flags;
 	u64 now_ns;
-	int soc, btemp, vbat, stemp, target_ma, target_100;
-	u32 temp_curr = 0, spec_curr = 0, ap_curr = 0, full_lim = 0;
+	int soc, btemp, vbat, raw_stemp, stemp, target_ma, target_100, hw_cap_100;
+	u32 temp_curr = 0, spec_curr = 0, cur_max = 0, ap_curr = 0, full_lim = 0;
 
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !atomic_read(&g_cached_charging))
 		return 0;
@@ -1653,10 +1982,9 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	soc = atomic_read(&g_cached_soc);
 	btemp = atomic_read(&g_cached_btemp);
 	vbat = atomic_read(&g_cached_vbat);
-	/* 无拟合壳温的机型与原厂一致，回退使用电池温度作为参考 */
-	stemp = atomic_read(&g_cached_shell_temp);
-	if (stemp <= 0 || stemp > 750)
-		stemp = btemp;
+	/* 保留原始拟合壳温用于闭环三通道/双通道自适应判断；无拟合壳温时回退使用电芯温度 */
+	raw_stemp = atomic_read(&g_cached_shell_temp);
+	stemp = (raw_stemp > 0 && raw_stemp <= 750) ? raw_stemp : btemp;
 
 	now_ns = ktime_get_boottime_ns();
 
@@ -1701,9 +2029,15 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		}
 		atomic_set(&g_vp_canary, 1);
 	}
+	rd_u32_checked(chip + (unsigned long)g_voocphy.off_max, &cur_max);
+
+	hw_cap_100 = (int)temp_curr;
+	if (spec_curr > 0 && (int)spec_curr < hw_cap_100)
+		hw_cap_100 = (int)spec_curr;
+	hw_cap_100 = clamp(hw_cap_100, 5, 120);
 
 	tune_lock(&flags);
-	if (g_svooc_curve.n_pts <= 0) {
+	if (g_active_cfg.ctrl_mode == 0 && g_svooc_curve.n_pts <= 0) {
 		tune_unlock(flags);
 		return 0;
 	}
@@ -1711,11 +2045,13 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		if (soc >= g_active_cfg.stop_soc) {
 			WRITE_ONCE(sm_soc_latched, true);
 			vp_cur_idx = -1;
+			fas_reset_locked();
 			tune_unlock(flags);
 			return 0;
 		}
 		if (sm_soc_latched && soc > g_active_cfg.stop_soc - 3) {
 			vp_cur_idx = -1;
+			fas_reset_locked();
 			tune_unlock(flags);
 			return 0;
 		}
@@ -1728,16 +2064,18 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	if (stemp < -400 || stemp > 750 ||
 	    temp_cooldown_active(stemp, btemp)) {
 		vp_cur_idx = -1;
+		fas_reset_locked();
 		tune_unlock(flags);
 		return 0;
 	}
 
-	target_ma = eval_curve_locked(&g_svooc_curve, stemp, &vp_cur_idx);
-	target_100 = clamp((target_ma + 50) / 100, 5, 120);
-	if (target_100 > (int)temp_curr)
-		target_100 = (int)temp_curr;
-	if (spec_curr > 0 && target_100 > (int)spec_curr)
-		target_100 = (int)spec_curr;
+	if (g_active_cfg.ctrl_mode == 1) {
+		target_100 = fas_step_locked(now_ns, raw_stemp, btemp, (int)cur_max, hw_cap_100);
+		vp_cur_idx = fas_ext_heat ? -2 : 0;
+	} else {
+		target_ma = eval_curve_locked(&g_svooc_curve, stemp, &vp_cur_idx);
+		target_100 = clamp((target_ma + 50) / 100, 5, hw_cap_100);
+	}
 	sm_last_out = target_100;
 	tune_unlock(flags);
 
@@ -1748,7 +2086,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	    ap_curr < (u32)target_100)
 		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
 
-	/* 条件放宽 full_limit：仅限新鲜有效且非恒压段（vbat < 4.30V），过期或恒压段 100% 放行原厂 */
+	/* 条件放宽 full_limit：仅限新鲜有效且非恒压段（vbat < 4.38V），过期或恒压段 100% 放行原厂 */
 	if (g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) && atomic_read(&g_vbat_valid)) {
 		u64 vbat_ts = (u64)atomic64_read(&g_vbat_ts_ns);
 
@@ -1842,6 +2180,10 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 			return 0;
 	}
 	t = READ_ONCE(*ctx->temp);
+	if (t > 10000 && t <= 105000) {
+		atomic_set(&g_cached_ap_temp, t / 100);
+		atomic64_set(&g_ap_ts_ns, (s64)ktime_get_boottime_ns());
+	}
 	if (t < ceil * 100)
 		WRITE_ONCE(*ctx->temp, 35000);
 	return 0;
@@ -1926,14 +2268,15 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 {
 	unsigned long votable_ptr = (unsigned long)regs->regs[0];
 	unsigned long client_ptr = (unsigned long)regs->regs[1];
-	bool led_on = READ_ONCE(bypass_led_on);
-	bool smart_chg = READ_ONCE(bypass_smart_chg);
+	bool led_on = READ_ONCE(bypass_led_on) || (READ_ONCE(g_active_cfg.ctrl_mode) == 1);
+	bool smart_chg = READ_ONCE(bypass_smart_chg) || (READ_ONCE(g_active_cfg.ctrl_mode) == 1);
 	char vname[28];
 	char cname[28];
 	int soc, btemp, stemp, stop_s, batt_max, safe_max;
 	bool is_vooc_allow, is_vooc_disable, is_cool_down;
 
-	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) || !kaddr_valid(client_ptr))
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
+	    !atomic_read(&g_cached_charging) || !kaddr_valid(client_ptr))
 		return 0;
 
 	soc = atomic_read(&g_cached_soc);
