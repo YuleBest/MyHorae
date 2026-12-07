@@ -308,6 +308,10 @@ sec "7. PERSISTENCE, OWNERSHIP & OPLUS_LIB"
     ls -la "$STATE_DIR" 2>/dev/null || echo "<missing>"
     echo "--- $STATE_DIR/curves ---"
     ls -la "$STATE_DIR/curves" 2>/dev/null || echo "<missing>"
+    echo "--- ko_manifest.conf ---"
+    [ -f "$STATE_DIR/ko_manifest.conf" ] && cat "$STATE_DIR/ko_manifest.conf" 2>/dev/null || echo "<missing>"
+    echo "--- ko_bad.list ---"
+    [ -f "$STATE_DIR/ko_bad.list" ] && cat "$STATE_DIR/ko_bad.list" 2>/dev/null || echo "<none>"
     echo "--- svooc_tune.conf ---"
     [ -f "$STATE_DIR/svooc_tune.conf" ] && cat "$STATE_DIR/svooc_tune.conf" 2>/dev/null || echo "<missing>"
     echo "--- ownership.list ---"
@@ -317,12 +321,17 @@ sec "7. PERSISTENCE, OWNERSHIP & OPLUS_LIB"
 } >> "$BODY_TMP"
 
 # ------------------------------------------------------------
-# 8. 内核 dmesg 与模块历史日志（有界提取）
+# 8. 内核 dmesg、pstore 崩溃残留与模块历史日志（有界提取）
 # ------------------------------------------------------------
-sec "8. KERNEL DMESG & MODULE LOGS"
+sec "8. KERNEL DMESG, PSTORE & MODULE LOGS"
 {
     echo "--- dmesg (svooc/oplus_chg/horae/thermal, tail 200) ---"
     dmesg 2>/dev/null | grep -iE 'svooc_tune|oplus_chg|vooc|cgcl|puc|horae|thermal_core' | tail -n 200 || echo "<dmesg unavailable>"
+    for _ps in /sys/fs/pstore/console-ramoops*; do
+        [ -r "$_ps" ] || continue
+        echo "--- pstore ($_ps, filtered tail 120) ---"
+        grep -iE 'svooc_tune|oplus_chg|BUG:|Unable to handle|Oops:|Panic|Call Trace|pc :|lr :' "$_ps" 2>/dev/null | tail -n 120 || echo "<no match>"
+    done
     for _lf in "$STATE_DIR"/*.log; do
         [ -f "$_lf" ] || continue
         echo "--- tail -n 80 $_lf ---"

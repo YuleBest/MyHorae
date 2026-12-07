@@ -141,10 +141,30 @@ if [ -x "$MODPATH/tools/ko_probe" ] && [ -n "$_CHG_KO" ]; then
             VOOCPHY_*|CGCL_*|PUC_*|VOTE_*|SHELL_*|MANIFEST_*) ui_print "  $_pl" ;;
         esac
     done
-    if [ "$_PROBE_RC" -eq 0 ]; then
+    _VP_OK=$(printf '%s\n' "$_PROBE_OUT" | sed -n 's/^VOOCPHY_OK=//p' | head -n 1 | tr -d '\r')
+    if [ "$_PROBE_RC" -eq 0 ] && [ "$_VP_OK" = "1" ]; then
         ui_print "- [PASS] 驱动点位匹配通过，已放行 svooc_tune.ko"
     else
-        ui_print "- [WARN] 驱动未通过安全匹配校验，已自动锁定禁止加载 svooc_tune.ko（Horae 正常可用）"
+        if [ "$_PROBE_RC" -eq 0 ]; then
+            ui_print "- [WARN] voocphy 未命中（将退回 cgcl 兼容模式），正在打包本机驱动便于适配..."
+        else
+            ui_print "- [WARN] 驱动未通过安全匹配校验，已自动锁定禁止加载 svooc_tune.ko（Horae 正常可用）"
+        fi
+        _M=$(getprop ro.product.model 2>/dev/null | tr -cd 'A-Za-z0-9_-')
+        [ -z "$_M" ] && _M="unknown"
+        _K=$(uname -r 2>/dev/null | cut -d- -f1 | tr -cd '0-9.')
+        [ -z "$_K" ] && _K="k"
+        _ADAPT_TMP="/data/local/tmp/horae_adapt_$$"
+        _ADAPT_TAR="/storage/emulated/0/horae_adapt_needed_${_M}_${_K}.tar.gz"
+        mkdir -p "$_ADAPT_TMP" 2>/dev/null
+        cp -f "$MANIFEST" "$_ADAPT_TMP/ko_manifest.conf" 2>/dev/null
+        cp -f "$INST_LOG" "$_ADAPT_TMP/install.log" 2>/dev/null
+        cp -f "$_CHG_KO" "$_ADAPT_TMP/oplus_chg_v2.ko" 2>/dev/null
+        if tar -czf "$_ADAPT_TAR" -C "$_ADAPT_TMP" . 2>/dev/null; then
+            ui_print "- 已自动打包适配所需文件: $_ADAPT_TAR"
+            ilog "packaged adapt archive: $_ADAPT_TAR"
+        fi
+        rm -rf "$_ADAPT_TMP" 2>/dev/null
     fi
     sync 2>/dev/null || true
 else
