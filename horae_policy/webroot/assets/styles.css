@@ -2149,3 +2149,25 @@ html[data-theme="dark"] .mode-slider {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* 12. Edge-to-Edge Immersive Status Bar & Gesture Bar Insets (KernelSU / SukiSU enableInsets) */
+:root {
+  --safe-top: max(var(--window-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --safe-bottom: max(var(--window-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+}
+.container {
+  padding-top: calc(12px + var(--safe-top));
+}
+body {
+  padding-bottom: calc(116px + var(--safe-bottom));
+}
+.md-navbar {
+  bottom: calc(14px + var(--safe-bottom));
+}
+.md-fab-wrap {
+  bottom: calc(92px + var(--safe-bottom));
+}
+.bg-task-banner {
+  top: calc(12px + var(--safe-top));
+}
+

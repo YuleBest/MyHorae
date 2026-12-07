@@ -3917,6 +3917,11 @@ function lgSetWallDim(v) {
 
 (function initWallpaper() {
   try {
+    if (window.ksu && typeof window.ksu.enableInsets === 'function') {
+      window.ksu.enableInsets(true);
+    }
+  } catch (e) {}
+  try {
     const saved = localStorage.getItem(LG_WALL_KEY);
     if (saved) lgApplyWallpaper(saved);
   } catch (e) {}
