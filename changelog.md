@@ -1,15 +1,13 @@
-## v3.2
+## v3.3
 
-- **修复 `svooc_tune` 6.6+ 策略钩子错位**：`cgcl_strategy_get_data` / `puc2_strategy_get_data` 改为优先按真实符号名直连 + 兜底双参数 `x1` 校验，彻底避免误挂 `.init` 导致 `ap_curr` 停留在原厂 2.0A 的问题，实测 `sv_ready=1` 100% 命中接管
-- **补全安全壳温内防退快充与上层限流拦截**：在用户设定的 `max_safe_temp` / `batt_max_temp` / `stop_soc` 保护范围内，拦截 `VOOC_DISABLE`（`WARM_FULL_VOTER` / `SHELL_TEMP_VOTER`）、`VOOC_NOT_ALLOW`（`WARM_*_VOTER`）与 `COOL_DOWN`（`USER_VOTER`，随「忽略亮屏与上层限流」联动）；`cgcl` 直接遵循用户设定的壳温上限（不再被原厂 45°C 截断）
-- **全面重构 WebUI 布局与液态玻璃体验**：
-  - 充电状态重构为三层极简仪表盘（Hero 功率 + 电量/电压 + 双温与一句话限流诊断 + 协商功率/协议 + 明确区分「电池电流」与「充电器电流」+ 独立 `KO 已加载/未加载` 徽标）
-  - 温控阈值新增防呆横向 **HAL 严重度映射偏移滑条**（锁定 `EMERGENCY` / `SHUTDOWN` 过热关机红线），修复温度步进器“胶囊套胶囊”与开关关闭错位
-  - 系统设置页重排（莫奈色条两层化、恢复「禁用 CPU 限频 (cpulimit)」开关、开发者源码/终端卡片默认折叠抽屉）
-- **前端性能与后台任务体验升级**：首屏非阻塞空闲预加载充电/系统/备份数据实现秒开；部署中途可自由切换标签页，后台任务持续执行并在完成后自动收起顶部悬浮进度条与恢复当前页 FAB 状态
-- **完整跨内核支持**：覆盖 `5.15` / `6.1` / `6.6` / `6.12`（全部 3 代 Android 16 GKI KMI）× 4K/16K，开启 6.12 `CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y` 对齐官方 Rust kCFI ABI
-- **内核安全加固与工程模块化重构**：
-  - `svooc_tune` 改用内核标准 `DEFINE_RAW_SPINLOCK`（`irqsave/irqrestore`），补齐 `rd_u32_checked` / `rd_u64_checked` 内存读取校验、运行时温度交叉校验与 `fail-closed` 签名门禁
-  - `svooc_tune.conf` 改用纯数据白名单解析（杜绝 shell `source` 注入）；安装/卸载引入 `ownership.list` 资源所有权记录，防止误删原有文件；`status` 限定有界 `dmesg` 扫描
-  - WebUI 拆分为 `index.html` + `assets/styles.css` + `assets/app.js` 并新增系统设置「一键诊断并导出 `.log`」按钮（`diag_collect.sh` 只读自检与全量日志打包）；`chg_ctl.sh` 瘦身为 68 行纯分发器，功能按职责拆分为 `features/{charge_curve,svooc,mtk_other,status}.sh`
-  - 新增 `tests/run_tests.sh` 离线自动化回归测试套件（接入 CI 静态语法/防注入/资源所有权/产物完整性门禁）与 `AGENTS.md` 开发规范
+- **背景默认同步系统桌面壁纸**：WebUI 首次打开自动同步手机桌面壁纸（支持标准静态壁纸与 ColorOS 动效/玻璃壁纸快照 `wallpaper_screenshot.png`），自动提取莫奈主色，通过 stamp 缓存零 Base64 直出，并在设置页提供「同步桌面 / 选图 / 清除」切换
+- **12 套跨内核 `.ko` 矩阵升级（6.12 优先 OnePlusOSS 源码）**：`6.12` / `6.12-16k` 切换为 OnePlusOSS `sm8850`（OnePlus 15），新增 `6.12-mtk` / `6.12-16k-mtk`（OnePlusOSS `mt6993` Ace 6 Ultra），保留 AOSP `kmi1`/`kmi3` 作为未覆盖 KMI 代际的自动兜底
+- **`.ko` 加载防卡米熔断器 & 平台优先**：`svooc_insmod_auto()` 新增 `ko_trying` + `sync` → `ko_bad.list` 崩溃拉黑熔断机制（彻底杜绝跨内核 `insmod` 触发循环重启）、`ko_good` 已知可用缓存与天玑 `-mtk` 优先加载
+- **严格工程加固（Kernel / Rust / Shell）**：
+  - `svooc_tune.c` 新增 `g_unloading` 原子标志并在全部 probe 注销后二次 `cancel_delayed_work_sync` 消除 `rmmod` 竞态；`status` 第一列改为 `(kp_ok || puc_kp_ok)` 修复纯 PUC 机型状态误报
+  - `chg_inject` 引入 RAII `PtraceGuard` 保证任意异常分支均执行 `PTRACE_DETACH`，移除 `.unwrap()`
+  - `status.sh` 彻底消除 `eval`；`svooc.sh` 补齐参数范围校验；`service.sh` 禁用/移除分支统一遵循 `ownership.list`
+- **沉浸式状态栏、一键诊断与测试门禁**：
+  - WebUI 引入 `/internal/insets.css` + `viewport-fit=cover` 适配 KernelSU/SukiSU 边到边沉浸式状态栏
+  - 新增 `diag_collect.sh`（支持 WebUI 一键导出 `.log`，含 `svooc_tune.ko` 1.5s 实时函数拦截增量验证）与 `tests/run_tests.sh` 8 项离线回归测试
+  - GitHub Actions 工作流支持 `build_only` / `build_and_release` / `release_only` 三种手动模式，新增 `README.md`、`AGENTS.md` 与 `docs/KO_ADAPTATION.md`
