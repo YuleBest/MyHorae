@@ -27,15 +27,16 @@
 
 ## 2. 跨内核编译矩阵与 ABI 要点
 
-CI（`.github/workflows/build.yml`）目前覆盖 **10 套** ARM64 GKI 目标，产物全部打包至 `horae_policy/tools/ko/<tag>/svooc_tune.ko`：
+CI（`.github/workflows/build.yml`）目前覆盖 **12 套** ARM64 GKI 目标（5.15 / 6.1 / 6.6 / 6.12 优先使用 OnePlusOSS 官方内核源码，6.12 未覆盖的 KMI 代际以 AOSP 兜底），产物全部打包至 `horae_policy/tools/ko/<tag>/svooc_tune.ko`：
 
-| Tag 目录 | 内核版本 | 页大小 | 关键构建选项与说明 |
-|---|---|---|---|
-| `5.15` | Android 13 GKI 5.15 | 4K | 不加 `CONFIG_DEBUG_INFO_BTF_MODULES` |
-| `6.1` | Android 14 GKI 6.1 | 4K | `-DCONFIG_DEBUG_INFO_BTF_MODULES=1` |
-| `6.6` / `6.6-16k` | Android 15 GKI 6.6 | 4K / 16K | 16K 需关闭 `ARM64_4K_PAGES` 并开启 `ARM64_16K_PAGES` |
-| `6.12` / `6.12-kmi1` / `6.12-kmi3` | Android 16 GKI 6.12 (3 代 KMI) | 4K | 必须开启 `CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y` 对齐官方 Rust kCFI ABI |
-| `6.12-16k` / `6.12-16k-kmi1` / `6.12-16k-kmi3` | Android 16 GKI 6.12 (3 代 KMI) | 16K | 同时开启 `ARM64_16K_PAGES` + `CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y` |
+| Tag 目录 | 内核版本 | 源码来源 | 页大小 | 关键构建选项与说明 |
+|---|---|---|---|---|
+| `5.15` | Android 13 GKI 5.15 | OnePlusOSS (`sm8550`) | 4K | 不加 `CONFIG_DEBUG_INFO_BTF_MODULES` |
+| `6.1` | Android 14 GKI 6.1 | OnePlusOSS (`sm8650`) | 4K | `-DCONFIG_DEBUG_INFO_BTF_MODULES=1` |
+| `6.6` / `6.6-16k` | Android 15 GKI 6.6 | OnePlusOSS (`mt6991`) | 4K / 16K | 16K 开启 `ARM64_16K_PAGES` |
+| `6.12` / `6.12-16k` | Android 16 GKI 6.12 | OnePlusOSS (`sm8850` OnePlus 15) | 4K / 16K | 开启 `CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y` |
+| `6.12-mtk` / `6.12-16k-mtk` | Android 16 GKI 6.12 | OnePlusOSS (`mt6993` Ace 6 Ultra) | 4K / 16K | 开启 `CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y` |
+| `6.12-kmi1` / `6.12-kmi3` / `6.12-16k-kmi1` / `6.12-16k-kmi3` | Android 16 GKI 6.12 (兜底 KMI) | AOSP (`2025-09` / `2026-09`) | 4K / 16K | OnePlusOSS 未覆盖 KMI 时自动回退 |
 
 ### 关键构建原理
 1. **KMI 符号 CRC (`vmlinux.symvers`)**：CI 自动从 `ci.android.com` 拉取对应分支最新 `vmlinux.symvers` 放入 `$KOUT/Module.symvers`，确保 `insmod` 时 `module_layout` 与各导出符号 CRC 与官方 GKI 内核匹配。
