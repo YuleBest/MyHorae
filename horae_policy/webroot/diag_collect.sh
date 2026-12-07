@@ -190,10 +190,14 @@ else
 fi
 
 # ------------------------------------------------------------
-# 5. svooc_tune 内核模块与参数快照
+# 5. svooc_tune 内核模块、Hook 挂载与函数拦截实测
 # ------------------------------------------------------------
-sec "5. SVOOC_TUNE KERNEL MODULE"
+sec "5. SVOOC_TUNE KERNEL MODULE & HOOK INTERCEPTION"
 SVOOC_PARAM="/sys/module/svooc_tune/parameters"
+_USB_ON=$(read_node /sys/class/power_supply/usb/online)
+_VOOC_ING=$(read_node /sys/class/oplus_chg/battery/voocchg_ing)
+_PPS_ING=$(read_node /sys/class/oplus_chg/battery/ppschg_ing)
+
 {
     echo "--- lsmod | grep svooc ---"
     lsmod 2>/dev/null | grep -i svooc || echo "(not loaded)"
@@ -206,17 +210,66 @@ SVOOC_PARAM="/sys/module/svooc_tune/parameters"
     else
         echo "$SVOOC_PARAM not present"
     fi
+    echo "--- dmesg svooc_tune hook registration ---"
+    dmesg 2>/dev/null | grep -i 'svooc_tune:' | tail -n 30 || echo "<none>"
+    if [ -r /sys/kernel/debug/kprobes/list ]; then
+        echo "--- debugfs kprobes/list (oplus/cgcl/puc/vote/thermal) ---"
+        grep -iE 'oplus|cgcl|puc|vote|vooc|chg|thermal_zone_get_temp' /sys/kernel/debug/kprobes/list 2>/dev/null | head -n 30 || echo "<none>"
+    fi
 } >> "$BODY_TMP"
 
 if [ -d "$SVOOC_PARAM" ]; then
     _en=$(read_node "$SVOOC_PARAM/enable")
-    _st=$(cat "$SVOOC_PARAM/status" 2>/dev/null | tr '\n' ' ')
-    case "$_st" in
-        *sv_ready=1*) record_res PASS "svooc_tune" "loaded (enable=$_en, sv_ready=1)" ;;
-        *)            record_res WARN "svooc_tune" "loaded (enable=$_en) but sv_ready!=1" ;;
-    esac
+    case "$_en" in Y|y|1) _en=1 ;; *) _en=0 ;; esac
+
+    _kp=0; _rdy=0; _min=0; _max=0; _smax=0; _idx=-1; _ltemp=0; _lout=0; _calls1=0; _ovr1=0
+    if [ -r "$SVOOC_PARAM/status" ]; then
+        read -r _kp _rdy _min _max _smax _idx _ltemp _lout _calls1 _ovr1 < "$SVOOC_PARAM/status" 2>/dev/null
+    fi
+
+    # 解析 dmesg 中最近一次 svooc_tune ready/get_data 行，确认具体挂钩函数
+    _ready_line=$(dmesg 2>/dev/null | grep 'svooc_tune: ready (' | tail -n 1 | sed 's/.*svooc_tune: //')
+    _getdata_lines=$(dmesg 2>/dev/null | grep 'svooc_tune: .*get_data=' | tail -n 4 | sed 's/.*svooc_tune: //' | tr '\n' '; ')
+
+    if [ "$_kp" = "1" ]; then
+        record_res PASS "svooc_hook_reg" "kp_ok=1 enable=$_en ${_ready_line:-probes registered} ${_getdata_lines:+| $_getdata_lines}"
+    else
+        record_res FAIL "svooc_hook_reg" "kp_ok=$_kp (no compatible charging probes registered!)"
+    fi
+
+    # 采样 2 次（间隔 1.5s）验证函数是否正在实时触发并拦截
+    _calls2="$_calls1"; _ovr2="$_ovr1"
+    if [ "$_kp" = "1" ] && [ "$_en" = "1" ] && { [ "$_USB_ON" = "1" ] || [ "$_VOOC_ING" = "1" ] || [ "$_PPS_ING" = "1" ] || [ "$_calls1" -gt 0 ] 2>/dev/null; }; then
+        sleep 1.5
+        if [ -r "$SVOOC_PARAM/status" ]; then
+            read -r _kp _rdy _min _max _smax _idx _ltemp _lout _calls2 _ovr2 < "$SVOOC_PARAM/status" 2>/dev/null
+        fi
+    fi
+    _dc=$((${_calls2:-0} - ${_calls1:-0}))
+    _do=$((${_ovr2:-0} - ${_ovr1:-0}))
+    {
+        echo "--- svooc_tune live interception probe (1.5s window) ---"
+        echo "usb_online=$_USB_ON voocchg_ing=$_VOOC_ING ppschg_ing=$_PPS_ING"
+        echo "kp_ok=$_kp bounds_ready=$_rdy lvl=[$_min..$_max] smax=$_smax idx=$_idx temp=$_ltemp out=$_lout"
+        echo "calls: $_calls1 -> $_calls2 (delta=+$_dc), overrides: $_ovr1 -> $_ovr2 (delta=+$_do)"
+    } >> "$BODY_TMP"
+
+    if [ "$_kp" != "1" ]; then
+        record_res FAIL "svooc_intercept" "cannot intercept (kp_ok=$_kp)"
+    elif [ "${_calls2:-0}" -gt 0 ] 2>/dev/null && [ "${_ovr2:-0}" -gt 0 ] 2>/dev/null; then
+        record_res PASS "svooc_intercept" "active! ready=$_rdy calls=$_calls2(+$_dc) overrides=$_ovr2(+$_do) temp=$_ltemp out=$_lout"
+    elif [ "${_calls2:-0}" -gt 0 ] 2>/dev/null && [ "$_en" = "0" ]; then
+        record_res PASS "svooc_intercept" "hook hit (calls=$_calls2) while enable=0 (bypassed as expected)"
+    elif [ "${_calls2:-0}" -gt 0 ] 2>/dev/null; then
+        record_res WARN "svooc_intercept" "hook hit (calls=$_calls2, +$_dc) but overrides=0 (ready=$_rdy temp=$_ltemp)"
+    elif [ "$_VOOC_ING" = "1" ] || [ "$_PPS_ING" = "1" ]; then
+        record_res FAIL "svooc_intercept" "fastchg active (vooc=$_VOOC_ING pps=$_PPS_ING) but calls=0 — target function NOT intercepted!"
+    else
+        record_res PASS "svooc_intercept" "standby (unplugged/idle, kp_ok=1 ready for fastchg)"
+    fi
 else
-    record_res WARN "svooc_tune" "module not loaded in kernel"
+    record_res WARN "svooc_hook_reg" "svooc_tune module not loaded in kernel"
+    record_res WARN "svooc_intercept" "skipped (module not loaded)"
 fi
 
 # ------------------------------------------------------------
