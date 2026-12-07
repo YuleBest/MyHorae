@@ -491,7 +491,10 @@ static bool scan_voocphy_set_fastchg_current(unsigned long fn, struct voocphy_de
 				}
 			}
 
-			if (csel_cnt >= 3 && o_temp >= 0 && o_expect >= 0) {
+			if (((csel_cnt >= 3 && o_temp >= 0) || csel_cnt == 2) &&
+			    o_expect >= 0) {
+				int real_full = (csel_cnt >= 3) ? o2 : -1;
+				int real_temp = (csel_cnt >= 3) ? o_temp : o2;
 				int k;
 
 				for (k = j + 1; k < j + 24 && k + 1 < 120; k++) {
@@ -504,7 +507,7 @@ static bool scan_voocphy_set_fastchg_current(unsigned long fn, struct voocphy_de
 						if (rn == rn0 && (w[k + 1] & 0x1Fu) == rt &&
 						    off >= 0x80 && off <= 0x400 &&
 						    off != o0 && off != o1 && off != o2 &&
-						    off != o_temp && off != o_expect) {
+						    off != real_temp && off != o_expect) {
 							o_spec = off;
 							break;
 						}
@@ -514,8 +517,8 @@ static bool scan_voocphy_set_fastchg_current(unsigned long fn, struct voocphy_de
 					vd->fn_addr = fn;
 					vd->off_max = o0;
 					vd->off_ap = o1;
-					vd->off_full = o2;
-					vd->off_temp = o_temp;
+					vd->off_full = real_full;
+					vd->off_temp = real_temp;
 					vd->off_expect = o_expect;
 					vd->off_spec = o_spec;
 					return true;
@@ -1443,7 +1446,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
 
 	/* 条件放宽 full_limit：仅限新鲜有效且非恒压段（vbat < 4.30V），过期或恒压段 100% 放行原厂 */
-	if (READ_ONCE(bypass_full_limit) && atomic_read(&g_vbat_valid)) {
+	if (g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) && atomic_read(&g_vbat_valid)) {
 		u64 vbat_ts = (u64)atomic64_read(&g_vbat_ts_ns);
 
 		if (now_ns >= vbat_ts && (now_ns - vbat_ts) < 10ULL * 1000000000ULL &&
