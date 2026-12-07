@@ -308,6 +308,34 @@ else
     fail "T11 PROTO_MODE allowlist test failed: ok='$T11_OK' bad='$T11_BAD'"
 fi
 
+# ------------------------------------------------------------
+# T12: PPS/UFCS 独立曲线提取与 CLI 边界对齐测试
+# ------------------------------------------------------------
+SIM_CURVE2="$TMP_DIR/charging_thermal_config_dual.txt"
+printf 'SCREENOFF_START\r\nPPS_THERMAL_CONTROL_START\r\n360,4000,04\r\n405,2000,05\r\nPPS_THERMAL_CONTROL_END\r\nUFCS_THERMAL_CONTROL_START\r\n370,5500,03\r\n410,3000,04\r\nUFCS_THERMAL_CONTROL_END\r\n' > "$SIM_CURVE2"
+T12_RES=$(
+    . "$MOD_DIR/webroot/features/svooc.sh"
+    _pps=$(svooc_extract_curve_proto "$SIM_CURVE2" "PPS")
+    _ufcs=$(svooc_extract_curve_proto "$SIM_CURVE2" "UFCS")
+    echo "${_pps}|${_ufcs}"
+)
+T12_CLI_OK=1
+(
+    SVOOC_CONF="$TMP_DIR/t12.conf"
+    . "$MOD_DIR/webroot/features/svooc.sh"
+    cmd_svooc_tune_apply svooc_tune_apply 1 "405:22,415:18" 12 4 15 470 350 80 680 0 1 1 15 1 425 1 0 >/dev/null 2>&1
+) && T12_CLI_OK=0
+(
+    SVOOC_CONF="$TMP_DIR/t12.conf"
+    . "$MOD_DIR/webroot/features/svooc.sh"
+    cmd_svooc_tune_apply svooc_tune_apply 1 "405:22,415:18" 12 4 15 470 470 80 850 0 1 1 15 1 425 1 0 >/dev/null 2>&1
+) && T12_CLI_OK=0
+if [ "$T12_RES" = "360:4000:4,405:2000:5|370:5500:3,410:3000:4" ] && [ "$T12_CLI_OK" -eq 1 ]; then
+    pass "T12 PPS/UFCS curves extract independently and CLI enforces 380..520 batt_max / 450..750 ap_max"
+else
+    fail "T12 PPS/UFCS separation or CLI bounds test failed: res='$T12_RES' cli_ok=$T12_CLI_OK"
+fi
+
 log_line "========================================"
 log_line "Summary: PASS=$PASS  FAIL=$FAIL"
 

@@ -759,7 +759,7 @@ static void detect_bounds_locked(unsigned long ptr, struct strat_desc *sd, int m
 	s32 row[5];
 	int i, min_l = 0x7fffffff, max_l = -1, max_t = -1;
 
-	if (sd->bounds.ready || !kaddr_valid(ptr) || (ptr & 7))
+	if (sd->bounds.ready || sd->rows_off < 0 || !kaddr_valid(ptr) || (ptr & 7))
 		return;
 
 	if (!rd_u64_checked(ptr + (unsigned long)sd->rows_off, &rows_ptr) ||
@@ -900,7 +900,7 @@ MODULE_PARM_DESC(bypass_smart_chg, "ignore BCC_VOTER / SLOW_CHG_VOTER smart/nigh
 
 static bool bypass_full_limit = true;
 module_param(bypass_full_limit, bool, 0644);
-MODULE_PARM_DESC(bypass_full_limit, "conditionally relax voocphy full_limit when vbat < 4380mV and below redlines (default 1)");
+MODULE_PARM_DESC(bypass_full_limit, "conditionally relax voocphy full_limit when vbat < 4320mV and below redlines (default 1)");
 
 static int ctrl_mode = 1;
 module_param(ctrl_mode, int, 0644);
@@ -924,7 +924,11 @@ MODULE_PARM_DESC(cfg_curve, "SVOOC curve: temp01:ma[:hyst01],... (empty = legacy
 
 static char cfg_puc_curve[384] = "";
 module_param_string(cfg_puc_curve, cfg_puc_curve, sizeof(cfg_puc_curve), 0644);
-MODULE_PARM_DESC(cfg_puc_curve, "PPS/UFCS curve: temp01:ma[:hyst01],... (empty = fallback cfg_curve)");
+MODULE_PARM_DESC(cfg_puc_curve, "PPS curve: temp01:ma[:hyst01],... (empty = fallback cfg_ufcs_curve/cfg_curve)");
+
+static char cfg_ufcs_curve[384] = "";
+module_param_string(cfg_ufcs_curve, cfg_ufcs_curve, sizeof(cfg_ufcs_curve), 0644);
+MODULE_PARM_DESC(cfg_ufcs_curve, "UFCS curve: temp01:ma[:hyst01],... (empty = fallback cfg_puc_curve/cfg_curve)");
 
 struct curve_pt {
 	int temp; /* 0.1C */
@@ -939,8 +943,15 @@ struct curve_tbl {
 
 static struct curve_tbl g_svooc_curve;
 static struct curve_tbl g_puc_curve;
+static struct curve_tbl g_ufcs_curve;
 static int vp_cur_idx = -1;
 static int puc_cur_idx = -1;
+
+enum puc_proto_kind {
+	PUC_PROTO_NONE = 0,
+	PUC_PROTO_PPS  = 1,
+	PUC_PROTO_UFCS = 2,
+};
 
 /* 探进式状态机运行时状态 */
 static int sm_cur_idx = -1;
@@ -953,7 +964,10 @@ static int sm_slope_temp;
 static int sm_last_slope;
 static bool sm_slope_ready;
 static int sm_last_out;
-static int g_puc_seen_max_ma;
+static int g_pps_seen_max_ma;
+static int g_ufcs_seen_max_ma;
+static int g_puc_last_proto;
+static atomic_t g_puc_proto = ATOMIC_INIT(PUC_PROTO_NONE);
 static atomic_t g_cached_soc = ATOMIC_INIT(100);
 static atomic_t g_cached_btemp = ATOMIC_INIT(480);
 static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
@@ -1388,7 +1402,14 @@ static void psy_poll_fn(struct work_struct *work)
 			atomic_set(&sm_stemp_latched, 0);
 			atomic_set(&sm_btemp_latched, 0);
 			atomic_set(&g_cached_shell_temp, 0);
+			atomic_set(&g_puc_proto, PUC_PROTO_NONE);
 			tune_lock(&flags);
+			g_pps_seen_max_ma = 0;
+			g_ufcs_seen_max_ma = 0;
+			g_puc_last_proto = PUC_PROTO_NONE;
+			puc_cur_idx = -1;
+			if (g_puc.rows_off < 0)
+				memset(&g_puc.bounds, 0, sizeof(g_puc.bounds));
 			fas_reset_locked();
 			tune_unlock(flags);
 		}
@@ -1463,9 +1484,16 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		atomic_set(&g_cached_ibat_ma, 0);
 		atomic_set(&g_cached_pwr_mw, 0);
 		atomic_set(&g_vbat_valid, 0);
+		atomic_set(&g_puc_proto, PUC_PROTO_NONE);
 		g_unplug_ticks = 0;
 		g_bypass_clear_ticks = 0;
 		tune_lock(&flags);
+		g_pps_seen_max_ma = 0;
+		g_ufcs_seen_max_ma = 0;
+		g_puc_last_proto = PUC_PROTO_NONE;
+		puc_cur_idx = -1;
+		if (g_puc.rows_off < 0)
+			memset(&g_puc.bounds, 0, sizeof(g_puc.bounds));
 		fas_reset_locked();
 		tune_unlock(flags);
 	}
@@ -1612,9 +1640,9 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 {
 	int v = 0, ret = kstrtoint(val, 0, &v);
 	struct tune_cfg next;
-	struct curve_tbl next_sv, next_puc;
+	struct curve_tbl next_sv, next_puc, next_ufcs;
 	unsigned long flags;
-	int n, n_sv, n_puc, i;
+	int n, n_sv, n_puc, n_ufcs, i;
 
 	if (ret)
 		return ret;
@@ -1634,6 +1662,11 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	n_puc = parse_curve_str(cfg_puc_curve, &next_puc);
 	if (n_puc < 0) {
 		pr_err("svooc_tune: invalid cfg_puc_curve '%s'\n", cfg_puc_curve);
+		return -EINVAL;
+	}
+	n_ufcs = parse_curve_str(cfg_ufcs_curve, &next_ufcs);
+	if (n_ufcs < 0) {
+		pr_err("svooc_tune: invalid cfg_ufcs_curve '%s'\n", cfg_ufcs_curve);
 		return -EINVAL;
 	}
 	next.n_steps = n;
@@ -1660,9 +1693,15 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	g_active_cfg = next;
 	g_svooc_curve = next_sv;
 	g_puc_curve = next_puc;
+	g_ufcs_curve = next_ufcs;
 	sm_cur_idx = -1;
 	vp_cur_idx = -1;
 	puc_cur_idx = -1;
+	g_pps_seen_max_ma = 0;
+	g_ufcs_seen_max_ma = 0;
+	g_puc_last_proto = PUC_PROTO_NONE;
+	if (g_puc.rows_off < 0)
+		memset(&g_puc.bounds, 0, sizeof(g_puc.bounds));
 	sm_soc_latched = false;
 	atomic_set(&sm_stemp_latched, 0);
 	atomic_set(&sm_btemp_latched, 0);
@@ -1674,9 +1713,9 @@ static int reload_set(const char *val, const struct kernel_param *kp)
 	fas_reset_locked();
 	tune_unlock(flags);
 
-	pr_info("svooc_tune: hot-reloaded (mode=%d target=%d prof=%d steps=%d sv_curve=%d puc_curve=%d safe_max=%d batt_max=%d cool=%d stop_soc=%d full=%d)\n",
+	pr_info("svooc_tune: hot-reloaded (mode=%d target=%d prof=%d steps=%d sv_curve=%d pps_curve=%d ufcs_curve=%d safe_max=%d batt_max=%d cool=%d stop_soc=%d full=%d)\n",
 		next.ctrl_mode, next.target_temp, next.pid_profile,
-		next.n_steps, next_sv.n_pts, next_puc.n_pts,
+		next.n_steps, next_sv.n_pts, next_puc.n_pts, next_ufcs.n_pts,
 		next.max_safe_temp, next.batt_max_temp, next.cool_hyst, next.stop_soc,
 		READ_ONCE(bypass_full_limit) ? 1 : 0);
 	return 0;
@@ -1712,12 +1751,18 @@ static int status_get(char *buf, const struct kernel_param *kp)
 		cmode = g_active_cfg.ctrl_mode;
 		ttemp = g_active_cfg.target_temp;
 		pprof = g_active_cfg.pid_profile;
-		ready = (b->ready || (voocphy_kp_ok && (cmode == 1 || g_svooc_curve.n_pts > 0))) ? 1 : 0;
+		ready = (b->ready ||
+			 (voocphy_kp_ok && (cmode == 1 || g_svooc_curve.n_pts > 0)) ||
+			 (puc_kp_ok && (cmode == 1 || g_puc_curve.n_pts > 0 || g_ufcs_curve.n_pts > 0)))
+			? 1 : 0;
 		min_l = b->min_level;
 		max_l = b->max_level;
 		smax = b->safe_temp_max;
 	}
-	idx = (voocphy_kp_ok && (cmode == 1 || g_svooc_curve.n_pts > 0)) ? vp_cur_idx : sm_cur_idx;
+	if (puc_cur_idx >= 0 && vp_cur_idx < 0)
+		idx = puc_cur_idx;
+	else
+		idx = (voocphy_kp_ok && (cmode == 1 || g_svooc_curve.n_pts > 0)) ? vp_cur_idx : sm_cur_idx;
 	ltemp = sm_last_temp;
 	lout = sm_last_out;
 	fslope = fas_slope;
@@ -2003,25 +2048,56 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	int ret = (int)regs->regs[0];
 	unsigned long flags;
 	s32 cur_ma = 0, target_ma = 0;
-	int temp, soc, btemp, i, lvl, sv_min, sv_max, min_ma, max_ma;
+	int temp, soc, btemp, i, lvl, sv_min, sv_max, min_ma, max_ma, pproto;
+	int *seen_max_p;
+	const struct cgcl_bounds *pb;
+	const struct curve_tbl *ct = NULL;
 	u64 now_ns;
 
 	if (ret < 0 || !kaddr_valid(ctx->out_ptr) || (ctx->out_ptr & 3))
 		return 0;
-	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid))
-		return 0;
 
-	soc = atomic_read(&g_cached_soc);
-	btemp = atomic_read(&g_cached_btemp);
 	cur_ma = READ_ONCE(*(s32 *)ctx->out_ptr);
 	if (cur_ma <= 0)
 		return 0;
 
+	atomic_inc(&stat_calls);
+	soc = atomic_read(&g_cached_soc);
+	btemp = atomic_read(&g_cached_btemp);
+	pproto = atomic_read(&g_puc_proto);
 	now_ns = ktime_get_boottime_ns();
 
 	tune_lock(&flags);
-	if (cur_ma <= 12000 && cur_ma > g_puc_seen_max_ma)
-		g_puc_seen_max_ma = cur_ma;
+	if (!g_puc.bounds.ready && g_puc.rows_off >= 0)
+		detect_bounds_locked(ctx->cgcl, &g_puc, 15000);
+
+	if (pproto != PUC_PROTO_NONE && pproto != g_puc_last_proto) {
+		puc_cur_idx = -1;
+		g_puc_last_proto = pproto;
+		if (g_puc.rows_off < 0) {
+			g_puc.bounds.min_level = 0;
+			g_puc.bounds.max_level = 0;
+		}
+	}
+	seen_max_p = (pproto == PUC_PROTO_UFCS) ? &g_ufcs_seen_max_ma : &g_pps_seen_max_ma;
+	if (cur_ma <= 12000) {
+		if (cur_ma > *seen_max_p)
+			*seen_max_p = cur_ma;
+		if (g_puc.rows_off < 0) {
+			g_puc.bounds.ready = true;
+			if (g_puc.bounds.min_level == 0 || cur_ma < g_puc.bounds.min_level)
+				g_puc.bounds.min_level = cur_ma;
+			if (*seen_max_p > g_puc.bounds.max_level)
+				g_puc.bounds.max_level = *seen_max_p;
+			g_puc.bounds.safe_temp_max = g_active_cfg.max_safe_temp;
+		}
+	}
+
+	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
+	    !atomic_read(&g_cached_charging) || atomic_read(&g_safe_bypass)) {
+		tune_unlock(flags);
+		return 0;
+	}
 
 	if (g_active_cfg.stop_soc < 100) {
 		if (soc >= g_active_cfg.stop_soc) {
@@ -2043,22 +2119,30 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	else
 		temp = btemp;
 
+	pb = g_puc.bounds.ready ? &g_puc.bounds : (g_cgcl.bounds.ready ? &g_cgcl.bounds : NULL);
 	if (temp < -400 || temp > 750 ||
 	    temp_cooldown_active(temp, btemp) ||
+	    (pb && temp >= pb->safe_temp_max) ||
 	    (g_cgcl.bounds.ready && temp >= g_cgcl.bounds.safe_temp_max)) {
 		puc_cur_idx = -1;
 		fas_reset_locked();
 		tune_unlock(flags);
 		return 0;
 	}
+
+	/* 以当前协议实测原厂峰值电流为上界（未观察到高电流前保守限制在 5000mA），避免硬编码 11A 越界 */
+	max_ma = *seen_max_p > 3000 ? *seen_max_p : 5000;
+	if (g_puc.bounds.ready && g_puc.rows_off >= 0 &&
+	    g_puc.bounds.max_level > 100 && max_ma > g_puc.bounds.max_level)
+		max_ma = g_puc.bounds.max_level;
+	if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level > 100 &&
+	    max_ma > g_cgcl.bounds.max_level)
+		max_ma = g_cgcl.bounds.max_level;
+
 	if (g_active_cfg.ctrl_mode == 1) {
 		int raw_st = atomic_read(&g_cached_shell_temp);
 		int hw_cap_100, t100;
 
-		max_ma = g_puc_seen_max_ma > 3000 ? g_puc_seen_max_ma : 5000;
-		if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level > 100 &&
-		    max_ma > g_cgcl.bounds.max_level)
-			max_ma = g_cgcl.bounds.max_level;
 		hw_cap_100 = clamp((max_ma + 50) / 100, 8, 120);
 		t100 = fas_step_locked(now_ns, raw_st, btemp, (cur_ma + 50) / 100, hw_cap_100);
 		target_ma = clamp(t100 * 100, 500, max_ma);
@@ -2070,14 +2154,24 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		}
 		return 0;
 	}
-	if (g_puc_curve.n_pts > 0 || g_svooc_curve.n_pts > 0) {
-		const struct curve_tbl *ct = g_puc_curve.n_pts > 0 ? &g_puc_curve : &g_svooc_curve;
 
+	if (pproto == PUC_PROTO_UFCS) {
+		if (g_ufcs_curve.n_pts > 0)
+			ct = &g_ufcs_curve;
+		else if (g_puc_curve.n_pts > 0)
+			ct = &g_puc_curve;
+		else if (g_svooc_curve.n_pts > 0)
+			ct = &g_svooc_curve;
+	} else {
+		if (g_puc_curve.n_pts > 0)
+			ct = &g_puc_curve;
+		else if (g_ufcs_curve.n_pts > 0)
+			ct = &g_ufcs_curve;
+		else if (g_svooc_curve.n_pts > 0)
+			ct = &g_svooc_curve;
+	}
+	if (ct) {
 		target_ma = eval_curve_locked(ct, temp, &puc_cur_idx);
-		max_ma = g_puc_seen_max_ma > 3000 ? g_puc_seen_max_ma : 5000;
-		if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level > 100 &&
-		    max_ma > g_cgcl.bounds.max_level)
-			max_ma = g_cgcl.bounds.max_level;
 		target_ma = clamp(target_ma, 500, max_ma);
 		tune_unlock(flags);
 		if (target_ma > 0 && target_ma != cur_ma) {
@@ -2102,11 +2196,6 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		if (g_active_cfg.steps[i].level > sv_max)
 			sv_max = g_active_cfg.steps[i].level;
 	}
-	/* 以实测原厂峰值电流为上界（未观察到高电流前保守限制在 5000mA），避免硬编码 11A 越界 */
-	max_ma = g_puc_seen_max_ma > 3000 ? g_puc_seen_max_ma : 5000;
-	if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level > 100 &&
-	    max_ma > g_cgcl.bounds.max_level)
-		max_ma = g_cgcl.bounds.max_level;
 	min_ma = min(cur_ma, max_ma);
 	if (min_ma > 3000)
 		min_ma = 3000;
@@ -2534,6 +2623,13 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!is_vooc_allow && !is_vooc_disable && !is_cool_down && !is_curr_votable(vname))
 		return 0;
 
+	if (regs->regs[2]) {
+		if (strcmp(vname, "UFCS_CURR") == 0)
+			atomic_set(&g_puc_proto, PUC_PROTO_UFCS);
+		else if (strcmp(vname, "PPS_CURR") == 0)
+			atomic_set(&g_puc_proto, PUC_PROTO_PPS);
+	}
+
 	if (rd_str(cname, (const void *)client_ptr, sizeof(cname)) != 0)
 		return 0;
 
@@ -2670,11 +2766,15 @@ static int cpa_req_pre(struct kprobe *p, struct pt_regs *regs)
 	if (!READ_ONCE(enable))
 		return 0;
 	pmode = clamp(READ_ONCE(proto_mode), 0, 4);
-	if (pmode == 0)
-		return 0;
 	ptype = (int)regs->regs[1];
-	if (proto_is_blocked(pmode, ptype))
+	if (pmode != 0 && proto_is_blocked(pmode, ptype)) {
 		regs->regs[1] = (unsigned long)-1L;
+		return 0;
+	}
+	if (ptype == CPA_PROTO_UFCS)
+		atomic_set(&g_puc_proto, PUC_PROTO_UFCS);
+	else if (ptype == CPA_PROTO_PPS)
+		atomic_set(&g_puc_proto, PUC_PROTO_PPS);
 	return 0;
 }
 

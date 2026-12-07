@@ -253,23 +253,30 @@ PID_PROFILE=1
 PROTO_MODE=0
 EOF
     fi
-    # 优先从普通充电分协议曲线文件提取 SVOOC / PPS(UFCS) 曲线
+    # 优先从普通充电分协议曲线文件提取 SVOOC / PPS / UFCS 独立曲线
+    CFG_UFCS_CURVE=""
     _CFILE=$(svooc_resolve_curve_file)
     if [ -n "$_CFILE" ] && [ -r "$_CFILE" ]; then
         _EX_SV=$(svooc_extract_curve_proto "$_CFILE" "SVOOC")
         [ -z "$_EX_SV" ] && _EX_SV=$(svooc_extract_curve_proto "$_CFILE" "VOOC")
         [ -n "$_EX_SV" ] && CFG_CURVE="$_EX_SV"
-        _EX_PUC=$(svooc_extract_curve_proto "$_CFILE" "PPS")
-        [ -z "$_EX_PUC" ] && _EX_PUC=$(svooc_extract_curve_proto "$_CFILE" "UFCS")
-        [ -n "$_EX_PUC" ] && CFG_PUC_CURVE="$_EX_PUC"
+        _EX_PPS=$(svooc_extract_curve_proto "$_CFILE" "PPS")
+        _EX_UFCS=$(svooc_extract_curve_proto "$_CFILE" "UFCS")
+        [ -n "$_EX_PPS" ] && CFG_PUC_CURVE="$_EX_PPS"
+        [ -n "$_EX_UFCS" ] && CFG_UFCS_CURVE="$_EX_UFCS"
     fi
     if [ ! -d "$SVOOC_PARAM" ]; then
         svooc_insmod_auto || { echo "ERR: insmod svooc_tune.ko failed (kernel mismatch)"; exit 1; }
+    fi
+    # 兼容旧版单 cfg_puc_curve 内核模块：若无 cfg_ufcs_curve 节点则沿用 PPS->UFCS 回退
+    if [ ! -w "$SVOOC_PARAM/cfg_ufcs_curve" ] && [ -z "$CFG_PUC_CURVE" ] && [ -n "$CFG_UFCS_CURVE" ]; then
+        CFG_PUC_CURVE="$CFG_UFCS_CURVE"
     fi
     # 注意：必须使用 shell 内建 echo 单次 write() 写入 sysfs；Android Toybox printf '%s\n' 会拆成两次 write()，第二次单独写 "\n" 会导致 int/bool 参数返回 -EINVAL
     echo "$CFG_STEPS" > "$SVOOC_PARAM/cfg_steps" || { echo "ERR: invalid cfg_steps"; exit 1; }
     [ -w "$SVOOC_PARAM/cfg_curve" ] && echo "$CFG_CURVE" > "$SVOOC_PARAM/cfg_curve" 2>/dev/null || true
     [ -w "$SVOOC_PARAM/cfg_puc_curve" ] && echo "$CFG_PUC_CURVE" > "$SVOOC_PARAM/cfg_puc_curve" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/cfg_ufcs_curve" ] && echo "$CFG_UFCS_CURVE" > "$SVOOC_PARAM/cfg_ufcs_curve" 2>/dev/null || true
     echo "$PROBE_HOLD_S" > "$SVOOC_PARAM/probe_hold_s" || { echo "ERR: write probe_hold_s failed"; exit 1; }
     echo "$HYST_TEMP" > "$SVOOC_PARAM/hyst_temp" || { echo "ERR: write hyst_temp failed"; exit 1; }
     echo "$MAX_SLOPE" > "$SVOOC_PARAM/max_slope" || { echo "ERR: write max_slope failed"; exit 1; }
@@ -348,12 +355,12 @@ cmd_svooc_tune_apply() {
         echo "$_n" | grep -qE '^[0-9]+$' || { echo "ERR: non-numeric param"; exit 1; }
     done
     [ "$_SAFE" -ge 350 ] && [ "$_SAFE" -le 500 ] || { echo "ERR: max_safe_temp out of range (350..500)"; exit 1; }
-    [ "$_BTEMP" -ge 350 ] && [ "$_BTEMP" -le 550 ] || { echo "ERR: batt_max_temp out of range (350..550)"; exit 1; }
+    [ "$_BTEMP" -ge 380 ] && [ "$_BTEMP" -le 520 ] || { echo "ERR: batt_max_temp out of range (380..520)"; exit 1; }
     [ "$_COOL" -ge 0 ] && [ "$_COOL" -le 100 ] || { echo "ERR: cool_hyst out of range (0..100)"; exit 1; }
     [ "$_TARGET" -ge 350 ] && [ "$_TARGET" -le 470 ] || { echo "ERR: target_temp out of range (350..470)"; exit 1; }
     [ "$_SOC" -ge 1 ] && [ "$_SOC" -le 100 ] || { echo "ERR: stop_soc out of range (1..100)"; exit 1; }
     if [ "$_AP" -ne 0 ]; then
-        [ "$_AP" -ge 400 ] && [ "$_AP" -le 850 ] || { echo "ERR: ap_max_temp out of range (0 or 400..850)"; exit 1; }
+        [ "$_AP" -ge 450 ] && [ "$_AP" -le 750 ] || { echo "ERR: ap_max_temp out of range (0 or 450..750)"; exit 1; }
     fi
     mkdir -p /data/adb/horae_policy 2>/dev/null
     cat > "$SVOOC_CONF.tmp" <<EOF
