@@ -1077,7 +1077,8 @@ static void fas_reset_locked(void)
 
 /* 单通道 12s 前瞻预测与增量式非对称步进计算 */
 static int calc_chan_delta_ma(int real_temp, int slope_min, int target_temp,
-			      int kp_down, int kp_up, bool cold_zone)
+			      int kp_down, int kp_up, int max_drop,
+			      int max_rise_warm, bool cold_zone)
 {
 	int t_pred = real_temp + (slope_min / 5);
 	int err = target_temp - t_pred;
@@ -1091,12 +1092,12 @@ static int calc_chan_delta_ma(int real_temp, int slope_min, int target_temp,
 
 		if (drop > -100)
 			drop = -100;
-		if (drop < -400)
-			drop = -400;
+		if (drop < max_drop)
+			drop = max_drop;
 		return drop;
 	} else {
 		int rise = (err * kp_up) / 10;
-		int max_rise = cold_zone ? 500 : 100;
+		int max_rise = cold_zone ? 500 : max_rise_warm;
 
 		if (rise < 100)
 			return 0;
@@ -1115,11 +1116,11 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	bool has_shell = (raw_stemp > 0 && raw_stemp <= 750);
 	bool ap_fresh = false;
 	int tgt_shell, tgt_batt, ap_t = 0, ap_ceil;
-	int kp_dn, kp_up, prof;
+	int kp_dn, kp_up, max_drop, max_rise_warm, floor_ma, prof;
 	int d_shell = 0, d_batt = 0, delta = 0;
 	int dom_temp, dom_tgt, dom_slope, hw_cap_ma;
 	int pwr_w, ibat_ma, ibus_est, vbat;
-	u64 ap_ts, dwell_ns;
+	u64 ap_ts, dwell_ns, warm_dwell_ns;
 	bool cold_zone, ap_guard = false;
 
 	hw_cap_ma = clamp(hw_cap_100, 8, 120) * 100;
@@ -1171,7 +1172,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		fas_ext_heat = EXT_HEAT_NONE;
 	}
 
-	/* 3. 计算壳温与电芯独立目标，并根据阻尼档位设定非对称增益 */
+	/* 3. 计算壳温与电芯独立目标，并根据阻尼档位设定非对称增益与保底电流 */
 	tgt_shell = clamp(g_active_cfg.target_temp, 350, 470);
 	if (tgt_shell > g_active_cfg.max_safe_temp - 5)
 		tgt_shell = g_active_cfg.max_safe_temp - 5;
@@ -1187,11 +1188,14 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 
 	prof = clamp(g_active_cfg.pid_profile, 0, 2);
 	if (prof == 0) {
-		kp_dn = 200; kp_up = 80;
+		kp_dn = 180; kp_up = 100; max_drop = -300; max_rise_warm = 100;
+		floor_ma = 1200; warm_dwell_ns = 6000000000ULL;
 	} else if (prof == 2) {
-		kp_dn = 140; kp_up = 150;
+		kp_dn = 120; kp_up = 180; max_drop = -200; max_rise_warm = 300;
+		floor_ma = 2200; warm_dwell_ns = 4000000000ULL;
 	} else {
-		kp_dn = 160; kp_up = 110;
+		kp_dn = 140; kp_up = 140; max_drop = -300; max_rise_warm = 200;
+		floor_ma = 1800; warm_dwell_ns = 4000000000ULL;
 	}
 
 	cold_zone = has_shell ? ((tgt_shell - raw_stemp) >= 20 && (tgt_batt - btemp) >= 20) :
@@ -1199,10 +1203,10 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 
 	/* 4. 独立双回路 Min-Select */
 	d_batt = calc_chan_delta_ma(btemp, ch_batt.slope_d10_per_min, tgt_batt,
-				    kp_dn, kp_up, cold_zone);
+				    kp_dn, kp_up, max_drop, max_rise_warm, cold_zone);
 	if (has_shell) {
 		d_shell = calc_chan_delta_ma(raw_stemp, ch_shell.slope_d10_per_min, tgt_shell,
-					     kp_dn, kp_up, cold_zone);
+					     kp_dn, kp_up, max_drop, max_rise_warm, cold_zone);
 		if (d_shell <= d_batt) {
 			delta = d_shell;
 			dom_temp = raw_stemp;
@@ -1225,6 +1229,12 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	}
 	fas_slope = dom_slope;
 
+	/* 若温度持续超目标 +1.5°C 以上，允许下探至 800mA 全权控温；常规区保底不低于原厂可用功率 */
+	if (dom_temp >= dom_tgt + 15)
+		floor_ma = 800;
+	if (floor_ma > hw_cap_ma)
+		floor_ma = hw_cap_ma;
+
 	/* 5. 三门控 fas_ieq_ma 稳态平衡电流学习（目标温区 + 18s 热惯性冷却 + 2:1/1:1 口径有效负载门控） */
 	vbat = atomic_read(&g_cached_vbat);
 	ibat_ma = atomic_read(&g_cached_ibat_ma);
@@ -1243,15 +1253,26 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		fas_last_ieq_ns = now_ns;
 	}
 
-	/* 6. AP 软护栏与外热锁升（允许降流与维持，禁止顶着高温/游戏硬升流） */
+	/* 若主导温度已回落至目标 -0.5°C 以下且壳温/电芯均已企稳降温，提前解除外热锁存 */
+	if (fas_ext_heat != EXT_HEAT_NONE &&
+	    dom_temp <= dom_tgt - 5 &&
+	    ch_batt.slope_d10_per_min <= 2 &&
+	    (!has_shell || ch_shell.slope_d10_per_min <= 2))
+		fas_ext_heat = EXT_HEAT_NONE;
+
+	/* 6. AP 软护栏与外热锁升（外热仅限制 2500mA 以上或贴近目标的激进升流，不卡死常规边玩边充） */
 	if (ap_fresh && ap_ceil > 0 && ap_t >= ap_ceil - 20)
 		ap_guard = true;
 	if (delta > 0 && ap_guard) {
 		delta = 0;
 		fas_limit_reason = LIMIT_AP_GUARD;
 	} else if (delta > 0 && fas_ext_heat != EXT_HEAT_NONE) {
-		delta = 0;
-		fas_limit_reason = LIMIT_EXT_HEAT;
+		if (fas_out_ma >= 2500 || dom_temp >= dom_tgt - 3) {
+			delta = 0;
+			fas_limit_reason = LIMIT_EXT_HEAT;
+		} else if (delta > 100) {
+			delta = 100;
+		}
 	}
 
 	/* 7. 中温软着陆锚定（仅使用 60s 内新鲜学习到的 fas_ieq_ma，防陈旧低值拖慢恢复爬坡） */
@@ -1262,18 +1283,20 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		delta = 0;
 	}
 
-	/* 8. 升流驻留防抖（min_dwell）：降流立即执行并刷新 18s 冻结；升流在稳态区需驻留 >=8s */
+	/* 8. 升流驻留防抖（min_dwell）：降流立即执行并刷新 18s 冻结；升流在稳态区驻留 4~6s */
 	if (delta < 0) {
-		fas_out_ma = clamp(fas_out_ma + delta, 800, hw_cap_ma);
+		fas_out_ma = clamp(fas_out_ma + delta, floor_ma, hw_cap_ma);
 		fas_last_step_ns = now_ns;
 		if (delta <= -200)
 			fas_ieq_freeze_until_ns = now_ns + 18000000000ULL;
 	} else if (delta > 0) {
-		dwell_ns = cold_zone ? 2000000000ULL : 8000000000ULL;
+		dwell_ns = cold_zone ? 2000000000ULL : warm_dwell_ns;
 		if (fas_last_step_ns == 0 || now_ns - fas_last_step_ns >= dwell_ns) {
-			fas_out_ma = clamp(fas_out_ma + delta, 800, hw_cap_ma);
+			fas_out_ma = clamp(fas_out_ma + delta, floor_ma, hw_cap_ma);
 			fas_last_step_ns = now_ns;
 		}
+	} else if (fas_out_ma < floor_ma) {
+		fas_out_ma = floor_ma;
 	}
 
 	if (vbat >= VOOCPHY_CV_GUARD_MV && fas_limit_reason == LIMIT_NONE)
