@@ -1198,9 +1198,9 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 {
 	bool has_shell = (raw_stemp > 0 && raw_stemp <= 750);
 	bool ap_fresh = false;
-	int tgt_shell, tgt_batt, ap_t = 0, ap_ceil;
+	int tgt_batt, ap_t = 0, ap_ceil;
 	int kp_dn, kp_up, max_drop, max_rise_warm, max_rise_cold, floor_ma, prof;
-	int d_shell = 0, d_batt = 0, delta = 0;
+	int d_batt = 0, delta = 0;
 	int dom_temp, dom_tgt, dom_slope, hw_cap_ma;
 	int prev_ext = fas_ext_heat;
 	int pwr_w, ibat_ma, ibus_est, vbat;
@@ -1210,12 +1210,9 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	hw_cap_ma = clamp(hw_cap_100, 5, 120) * 100;
 	if (fas_out_ma <= 0) {
 		int ieq_lo = min(2200, hw_cap_ma);
-		/* 按本机硬件上限 65% 比例软启动（零硬编码安培数），再平滑自适应爬坡 */
-		int soft_100 = max_t(int, min(20, hw_cap_100), (hw_cap_100 * 65) / 100);
-		int init_100 = (cur_max_100 >= 20 && cur_max_100 <= hw_cap_100) ?
-			       min(cur_max_100, soft_100) : soft_100;
 
-		fas_out_ma = init_100 * 100;
+		/* 直接以 100% DTBO 硬件阶梯上限起步，仅在逼近电池/主板目标温区时由 FAS 平滑收流 */
+		fas_out_ma = hw_cap_ma;
 		fas_ieq_ma = clamp((hw_cap_ma * 65) / 100, ieq_lo, hw_cap_ma);
 		fas_last_tick_ns = now_ns;
 		fas_last_step_ns = now_ns;
@@ -1248,33 +1245,22 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		thermal_chan_push(&ch_ap, ap_t, now_ns);
 	}
 
-	/* 2. 先计算壳温与电芯独立目标，供外热低温门禁与双回路控流共用 */
-	tgt_shell = clamp(g_active_cfg.target_temp, 350, 470);
-	if (tgt_shell > g_active_cfg.max_safe_temp - 5)
-		tgt_shell = g_active_cfg.max_safe_temp - 5;
-	if (has_shell) {
-		tgt_batt = tgt_shell + 10;
-		if (tgt_batt > g_active_cfg.batt_max_temp - 20)
-			tgt_batt = g_active_cfg.batt_max_temp - 20;
-	} else {
-		tgt_batt = tgt_shell;
-		if (tgt_batt > g_active_cfg.batt_max_temp - 15)
-			tgt_batt = g_active_cfg.batt_max_temp - 15;
-	}
+	/* 2. 仅以电池目标温度 (+ 主板 AP 护栏) 作为闭环主控目标，不因壳温提前降流 */
+	tgt_batt = clamp(g_active_cfg.target_temp, 350, 470);
+	if (tgt_batt > g_active_cfg.batt_max_temp - 10)
+		tgt_batt = g_active_cfg.batt_max_temp - 10;
 
-	/* 3. 双条件热梯度外热判定（EXT_HEAT_ENV 仅在逼近目标温度 0.5°C 以内才触发，绝不锁死正常热身爬坡） */
+	/* 3. 双条件热梯度外热判定（仅关注电芯与 AP 主板；EXT_HEAT_ENV 仅在逼近电芯目标 0.5°C 内触发） */
 	pwr_w = atomic_read(&g_cached_pwr_mw) / 1000;
 	if (ap_fresh && (ap_t - btemp) >= 100 && ap_t >= 520 && ch_ap.slope_d10_per_min >= 6) {
 		fas_ext_heat = EXT_HEAT_SOC;
 	} else if (pwr_w >= 15 &&
-		   (btemp >= tgt_batt - 5 ||
-		    (has_shell && raw_stemp >= tgt_shell - 5)) &&
-		   (ch_batt.slope_d10_per_min >= 8 || (has_shell && ch_shell.slope_d10_per_min >= 8)) &&
+		   btemp >= tgt_batt - 5 &&
+		   ch_batt.slope_d10_per_min >= 8 &&
 		   (!ap_fresh || ch_ap.slope_d10_per_min <= 4)) {
 		fas_ext_heat = EXT_HEAT_ENV;
 	} else if (fas_ext_heat != EXT_HEAT_NONE &&
 		   ch_batt.slope_d10_per_min <= 3 &&
-		   (!has_shell || ch_shell.slope_d10_per_min <= 3) &&
 		   (!ap_fresh || ch_ap.slope_d10_per_min <= 3)) {
 		fas_ext_heat = EXT_HEAT_NONE;
 	}
@@ -1296,35 +1282,16 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		floor_ma = 1800; warm_dwell_ns = 4000000000ULL;
 	}
 
-	cold_zone = has_shell ? ((tgt_shell - raw_stemp) >= 20 && (tgt_batt - btemp) >= 20) :
-				((tgt_batt - btemp) >= 20);
+	cold_zone = ((tgt_batt - btemp) >= 20);
 
-	/* 4. 独立双回路 Min-Select */
+	/* 4. 电芯温度闭环控制（低温区紧贴满额 DTBO 阶梯） */
 	d_batt = calc_chan_delta_ma(btemp, ch_batt.slope_d10_per_min, tgt_batt,
 				    kp_dn, kp_up, max_drop, max_rise_warm, max_rise_cold, cold_zone);
-	if (has_shell) {
-		d_shell = calc_chan_delta_ma(raw_stemp, ch_shell.slope_d10_per_min, tgt_shell,
-					     kp_dn, kp_up, max_drop, max_rise_warm, max_rise_cold, cold_zone);
-		if (d_shell <= d_batt) {
-			delta = d_shell;
-			dom_temp = raw_stemp;
-			dom_tgt = tgt_shell;
-			dom_slope = ch_shell.slope_d10_per_min;
-			fas_limit_reason = (delta < 0) ? LIMIT_SHELL_CTRL : LIMIT_NONE;
-		} else {
-			delta = d_batt;
-			dom_temp = btemp;
-			dom_tgt = tgt_batt;
-			dom_slope = ch_batt.slope_d10_per_min;
-			fas_limit_reason = (delta < 0) ? LIMIT_BATT_CTRL : LIMIT_NONE;
-		}
-	} else {
-		delta = d_batt;
-		dom_temp = btemp;
-		dom_tgt = tgt_batt;
-		dom_slope = ch_batt.slope_d10_per_min;
-		fas_limit_reason = (delta < 0) ? LIMIT_BATT_CTRL : LIMIT_NONE;
-	}
+	delta = d_batt;
+	dom_temp = btemp;
+	dom_tgt = tgt_batt;
+	dom_slope = ch_batt.slope_d10_per_min;
+	fas_limit_reason = (delta < 0) ? LIMIT_BATT_CTRL : LIMIT_NONE;
 	fas_slope = dom_slope;
 
 	/* 兼容 33W/45W 小功率机型：常规区保底不超过硬件上限的 35%（最低 800mA）；超目标 +1.5°C 允许直接下探至 800mA */
@@ -1361,8 +1328,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	/* 若主导温度已回落至目标 -0.5°C 以下且壳温/电芯均已企稳降温，提前解除外热锁存 */
 	if (fas_ext_heat != EXT_HEAT_NONE &&
 	    dom_temp <= dom_tgt - 5 &&
-	    ch_batt.slope_d10_per_min <= 2 &&
-	    (!has_shell || ch_shell.slope_d10_per_min <= 2))
+	    ch_batt.slope_d10_per_min <= 2)
 		fas_ext_heat = EXT_HEAT_NONE;
 
 	/* 6. AP 软护栏与外热锁升（外热仅限制 2500mA 以上或贴近目标的激进升流，不卡死常规边玩边充） */
@@ -1401,15 +1367,10 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 				fas_pre_dip_ma = fas_out_ma;
 			fas_out_ma = hw_cap_ma;
 		} else if (cold_zone && fas_ext_heat == EXT_HEAT_NONE && !ap_guard && hw_cap_ma > fas_out_ma) {
-			int soft_floor = ((hw_cap_ma * 65) / 10000) * 100;
-			int target_fast = max_t(int, fas_pre_dip_ma, soft_floor);
-
-			if (target_fast > fas_out_ma) {
-				fas_out_ma = min_t(int, hw_cap_ma, target_fast);
-				fas_last_step_ns = now_ns;
-			}
-			if (fas_out_ma >= fas_pre_dip_ma)
-				fas_pre_dip_ma = 0;
+			/* 低温区且主板安全时直接跑满当前 DTBO 阶梯上限 */
+			fas_out_ma = hw_cap_ma;
+			fas_last_step_ns = now_ns;
+			fas_pre_dip_ma = 0;
 		}
 		if (delta > 0) {
 			dwell_ns = cold_zone ? 2000000000ULL : warm_dwell_ns;
