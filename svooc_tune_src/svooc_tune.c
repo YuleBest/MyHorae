@@ -428,6 +428,7 @@ static struct voocphy_desc g_voocphy = {
 	.off_temp = -1, .off_spec = -1, .off_expect = -1,
 };
 static bool voocphy_kp_ok;
+static bool voocphy_kp_registered;
 static atomic_t g_vp_canary = ATOMIC_INIT(0); /* 0=pending, 1=ok, -1=tripped */
 
 #define VP_SCAN_MAX_INSNS 320
@@ -919,6 +920,10 @@ static int proto_mode;
 module_param(proto_mode, int, 0644);
 MODULE_PARM_DESC(proto_mode, "0=stock, 1=disable UFCS, 2=SVOOC/VOOC only, 3=PPS/PD only, 4=UFCS only");
 
+static bool debug_log = true;
+module_param(debug_log, bool, 0644);
+MODULE_PARM_DESC(debug_log, "enable rate-limited FAS diagnostic logs in dmesg (0=off, 1=on, default=1)");
+
 static char cfg_curve[384] = "";
 module_param_string(cfg_curve, cfg_curve, sizeof(cfg_curve), 0644);
 MODULE_PARM_DESC(cfg_curve, "SVOOC curve: temp01:ma[:hyst01],... (empty = legacy cfg_steps)");
@@ -979,6 +984,13 @@ static atomic64_t g_shell_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_ap_temp = ATOMIC_INIT(0);
 static atomic64_t g_ap_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_ap_tz_prio = ATOMIC_INIT(0);
+static atomic_t g_fault_mask = ATOMIC_INIT(0);
+#define FAULT_UNPLUG          BIT(0)
+#define FAULT_SENSOR_MISSING  BIT(1)
+#define FAULT_SENSOR_TIMEOUT  BIT(2)
+#define FAULT_TEMP_COOLDOWN   BIT(3)
+#define FAULT_AP_OVER_CEIL    BIT(4)
+#define FAULT_STOP_SOC        BIT(5)
 static atomic64_t g_btemp_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_ibat_ma = ATOMIC_INIT(0);
 static atomic_t g_cached_pwr_mw = ATOMIC_INIT(0);
@@ -1026,6 +1038,9 @@ static u64 fas_last_tick_ns;
 static u64 fas_last_step_ns;       /* 上次改档时间（用于升流驻留防抖 min_dwell） */
 static u64 fas_ieq_freeze_until_ns;/* 主动降流 >=200mA 后冻结 ieq 学习 18s */
 static u64 fas_last_ieq_ns;        /* ieq 每 6s 最多慢修一次 */
+static u64 fas_last_dbg_ns;        /* debug_log 限速时间戳（每 6s 最多一条） */
+static int fas_last_delta;         /* 最近一次 FAS 步进量 (mA) */
+static int fas_last_hw_cap_ma;     /* 最近一次硬件上限 (mA) */
 static int fas_out_ma;             /* 当前输出电流 (mA, 800..12000) */
 static int fas_ieq_ma;             /* 三门控辨识的稳态热平衡电流 (mA) */
 static int fas_slope;              /* 当前主导温升斜率 (0.1°C/min) */
@@ -1034,6 +1049,18 @@ static int fas_limit_reason;       /* enum limit_reason_t */
 static int g_unplug_ticks;         /* 连续非充电计数（防 SVOOC 握手切换 1 拍抖动） */
 static int g_bypass_clear_ticks;   /* 红线解除需连续稳定 3 周期防抖 */
 static bool g_had_hard_fault;      /* 标记是否经历过硬故障旁路（防止重置 fas_out_ma 后跳过 3 周期防抖） */
+
+/* 读取 15s 内新鲜的拟合壳温，超时返回 0（自动回退为电芯单回路，避免陈旧壳温误导） */
+static int get_fresh_shell_temp(u64 now_ns)
+{
+	int st = atomic_read(&g_cached_shell_temp);
+	u64 ts = (u64)atomic64_read(&g_shell_ts_ns);
+
+	if (st <= 0 || st > 750 || ts == 0 || now_ns < ts ||
+	    (now_ns - ts) >= 15000000000ULL)
+		return 0;
+	return st;
+}
 
 static void thermal_chan_reset(struct thermal_chan *ch)
 {
@@ -1107,6 +1134,8 @@ static void fas_reset_locked(void)
 	fas_slope = 0;
 	fas_ext_heat = EXT_HEAT_NONE;
 	fas_limit_reason = LIMIT_NONE;
+	fas_last_delta = 0;
+	fas_last_hw_cap_ma = 0;
 }
 
 /* 单通道 12s 前瞻预测与增量式非对称步进计算 */
@@ -1155,6 +1184,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	int kp_dn, kp_up, max_drop, max_rise_warm, floor_ma, prof;
 	int d_shell = 0, d_batt = 0, delta = 0;
 	int dom_temp, dom_tgt, dom_slope, hw_cap_ma;
+	int prev_ext = fas_ext_heat;
 	int pwr_w, ibat_ma, ibus_est, vbat;
 	u64 ap_ts, dwell_ns, warm_dwell_ns;
 	bool cold_zone, ap_guard = false;
@@ -1342,7 +1372,33 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	if (vbat >= VOOCPHY_CV_GUARD_MV && fas_limit_reason == LIMIT_NONE)
 		fas_limit_reason = LIMIT_OEM_CV;
 
+	fas_last_delta = delta;
+	fas_last_hw_cap_ma = hw_cap_ma;
+	if (fas_ext_heat != prev_ext)
+		fas_last_dbg_ns = 0; /* 外热状态切换时允许调用方锁外立即打印一次日志 */
+
 	return clamp((fas_out_ma + 50) / 100, min(8, hw_cap_100), hw_cap_100);
+}
+
+static void fas_maybe_log_unlocked(const char *tag, u64 now_ns, int st, int bt,
+				   int out_ma, int ieq_ma, int delta, int hw_cap_ma,
+				   int sb, int ss, int sa, int ext, int limit,
+				   bool force_log)
+{
+	static atomic64_t last_log_ns = ATOMIC64_INIT(0);
+	u64 prev;
+
+	if (!force_log && !READ_ONCE(debug_log))
+		return;
+	prev = (u64)atomic64_read(&last_log_ns);
+	if (!force_log && prev != 0 && now_ns >= prev && (now_ns - prev) < 6000000000ULL)
+		return;
+	atomic64_set(&last_log_ns, (s64)now_ns);
+	pr_info("svooc_tune: [%s] st=%d bt=%d ap=%d(p%d) slope=%d/%d/%d pwr=%dW vbat=%d ibat=%d dual=%d ext=%d lim=%d d=%d out=%d ieq=%d cap=%d\n",
+		tag, st, bt, atomic_read(&g_cached_ap_temp), atomic_read(&g_ap_tz_prio),
+		sb, ss, sa, atomic_read(&g_cached_pwr_mw) / 1000,
+		atomic_read(&g_cached_vbat), atomic_read(&g_cached_ibat_ma),
+		atomic_read(&g_is_dual_cell), ext, limit, delta, out_ma, ieq_ma, hw_cap_ma);
 }
 
 static struct delayed_work psy_poll_dw;
@@ -1467,8 +1523,13 @@ static void psy_poll_fn(struct work_struct *work)
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
 
 	if (!charging) {
-		atomic_set(&g_safe_bypass, 1);
+		bool was_bypass = (atomic_xchg(&g_safe_bypass, 1) != 0);
+
+		atomic_set(&g_fault_mask, FAULT_UNPLUG);
 		g_bypass_clear_ticks = 0;
+		if (!was_bypass)
+			pr_info("svooc_tune: bypass ON (unplug/not_charging, soc=%d bt=%d vbat=%d)\n",
+				cur_soc, cur_btemp, cur_vbat);
 		if (++g_unplug_ticks >= 2) {
 			g_had_hard_fault = false;
 			atomic_set(&sm_stemp_latched, 0);
@@ -1486,7 +1547,7 @@ static void psy_poll_fn(struct work_struct *work)
 			tune_unlock(flags);
 		}
 	} else {
-		int st = atomic_read(&g_cached_shell_temp);
+		int st = get_fresh_shell_temp(now_ns);
 		int bt = atomic_read(&g_cached_btemp);
 		int ap_t = atomic_read(&g_cached_ap_temp);
 		int ap_ceil = READ_ONCE(ap_max_temp);
@@ -1494,24 +1555,29 @@ static void psy_poll_fn(struct work_struct *work)
 		u64 bt_ts = (u64)atomic64_read(&g_btemp_ts_ns);
 		u64 vb_ts = (u64)atomic64_read(&g_vbat_ts_ns);
 		u64 ap_ts = (u64)atomic64_read(&g_ap_ts_ns);
+		int fmask = 0;
 
 		g_unplug_ticks = 0;
 		if (st <= 0 || st > 750)
 			st = bt;
 
 		/* 刚性安全监督器：传感器异常/超时、红线锁存、AP超限、高电量截止任一命中即原子旁路 */
-		if (!got_soc || !got_temp || !got_vbat ||
-		    (now_ns >= bt_ts && (now_ns - bt_ts) > 10000000000ULL) ||
+		if (!got_soc || !got_temp || !got_vbat)
+			fmask |= FAULT_SENSOR_MISSING;
+		if ((now_ns >= bt_ts && (now_ns - bt_ts) > 10000000000ULL) ||
 		    (now_ns >= vb_ts && (now_ns - vb_ts) > 10000000000ULL))
-			hard_fault = true;
+			fmask |= FAULT_SENSOR_TIMEOUT;
 		if (temp_cooldown_active(st, bt))
-			hard_fault = true;
+			fmask |= FAULT_TEMP_COOLDOWN;
 		if (ap_ceil > 0 && ap_t > 100 && ap_t <= 1050 &&
 		    ap_ts != 0 && now_ns >= ap_ts && (now_ns - ap_ts) < 10000000000ULL &&
 		    ap_t >= ap_ceil)
-			hard_fault = true;
+			fmask |= FAULT_AP_OVER_CEIL;
 		if (stop_s < 100 && (cur_soc >= stop_s || (READ_ONCE(sm_soc_latched) && cur_soc > stop_s - 3)))
-			hard_fault = true;
+			fmask |= FAULT_STOP_SOC;
+
+		hard_fault = (fmask != 0);
+		atomic_set(&g_fault_mask, fmask);
 
 		if (hard_fault) {
 			bool was_bypass = (atomic_xchg(&g_safe_bypass, 1) != 0);
@@ -1523,6 +1589,9 @@ static void psy_poll_fn(struct work_struct *work)
 				fas_reset_locked();
 			fas_limit_reason = LIMIT_SAFE_BYPASS;
 			tune_unlock(flags);
+			if (!was_bypass)
+				pr_info("svooc_tune: bypass ON (fault=%#x soc=%d/%d st=%d bt=%d ap=%d/%d vbat=%d)\n",
+					fmask, cur_soc, stop_s, st, bt, ap_t, ap_ceil, cur_vbat);
 		} else if (atomic_read(&g_safe_bypass)) {
 			int cur_out;
 
@@ -1534,6 +1603,8 @@ static void psy_poll_fn(struct work_struct *work)
 				atomic_set(&g_safe_bypass, 0);
 				g_bypass_clear_ticks = 0;
 				g_had_hard_fault = false;
+				pr_info("svooc_tune: bypass OFF (ready, soc=%d st=%d bt=%d ap=%d vbat=%d dual=%d)\n",
+					cur_soc, st, bt, ap_t, cur_vbat, atomic_read(&g_is_dual_cell));
 			}
 		}
 	}
@@ -1556,7 +1627,7 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 	WRITE_ONCE(enable, v);
 	if (v) {
 		if (!atomic_read(&g_unloading))
-			psy_poll_fn(NULL);
+			mod_delayed_work(system_wq, &psy_poll_dw, 0);
 	} else {
 		cancel_delayed_work_sync(&psy_poll_dw);
 		atomic_set(&g_psy_valid, 0);
@@ -1571,6 +1642,7 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		g_bypass_clear_ticks = 0;
 		g_had_hard_fault = false;
 		atomic_set(&g_ap_tz_prio, 0);
+		atomic_set(&g_fault_mask, 0);
 		tune_lock(&flags);
 		g_pps_seen_max_ma = 0;
 		g_ufcs_seen_max_ma = 0;
@@ -1897,6 +1969,57 @@ static int status_get(char *buf, const struct kernel_param *kp)
 static const struct kernel_param_ops status_ops = { .get = status_get };
 module_param_cb(status, &status_ops, NULL, 0444);
 MODULE_PARM_DESC(status, "read: kp_ok bounds_ready min_lvl max_lvl safe_temp_max cur_idx last_temp last_out calls overrides");
+
+static int fas_diag_get(char *buf, const struct kernel_param *kp)
+{
+	unsigned long flags;
+	u64 now_ns = ktime_get_boottime_ns();
+	u64 st_ts = (u64)atomic64_read(&g_shell_ts_ns);
+	u64 bt_ts = (u64)atomic64_read(&g_btemp_ts_ns);
+	u64 ap_ts = (u64)atomic64_read(&g_ap_ts_ns);
+	long st_age = (st_ts && now_ns >= st_ts) ? (long)((now_ns - st_ts) / 1000000ULL) : -1L;
+	long bt_age = (bt_ts && now_ns >= bt_ts) ? (long)((now_ns - bt_ts) / 1000000ULL) : -1L;
+	long ap_age = (ap_ts && now_ns >= ap_ts) ? (long)((now_ns - ap_ts) / 1000000ULL) : -1L;
+	int out_ma, ieq_ma, delta, cap_ma, sb, ss, sa, ext, lim, mode, tgt, prof;
+
+	tune_lock(&flags);
+	mode = g_active_cfg.ctrl_mode;
+	tgt = g_active_cfg.target_temp;
+	prof = g_active_cfg.pid_profile;
+	out_ma = fas_out_ma;
+	ieq_ma = fas_ieq_ma;
+	delta = fas_last_delta;
+	cap_ma = fas_last_hw_cap_ma;
+	sb = ch_batt.slope_d10_per_min;
+	ss = ch_shell.slope_d10_per_min;
+	sa = ch_ap.slope_d10_per_min;
+	ext = fas_ext_heat;
+	lim = atomic_read(&g_safe_bypass) ? LIMIT_SAFE_BYPASS : fas_limit_reason;
+	tune_unlock(flags);
+
+	return scnprintf(buf, PAGE_SIZE,
+		"en=%d chg=%d bypass=%d fault=%#x mode=%d tgt=%d prof=%d "
+		"soc=%d vbat=%d ibat=%d dual=%d pwr=%dW "
+		"st=%d(%ldms) bt=%d(%ldms) ap=%d(%ldms,p%d) "
+		"slope=%d/%d/%d ext=%d lim=%d d=%d out=%d ieq=%d cap=%d "
+		"vp_reg=%d vp_ok=%d vp_can=%d\n",
+		READ_ONCE(enable) ? 1 : 0, atomic_read(&g_cached_charging),
+		atomic_read(&g_safe_bypass), atomic_read(&g_fault_mask),
+		mode, tgt, prof,
+		atomic_read(&g_cached_soc), atomic_read(&g_cached_vbat),
+		atomic_read(&g_cached_ibat_ma), atomic_read(&g_is_dual_cell),
+		atomic_read(&g_cached_pwr_mw) / 1000,
+		atomic_read(&g_cached_shell_temp), st_age,
+		atomic_read(&g_cached_btemp), bt_age,
+		atomic_read(&g_cached_ap_temp), ap_age, atomic_read(&g_ap_tz_prio),
+		sb, ss, sa, ext, lim, delta, out_ma, ieq_ma, cap_ma,
+		voocphy_kp_registered ? 1 : 0, READ_ONCE(voocphy_kp_ok) ? 1 : 0,
+		atomic_read(&g_vp_canary));
+}
+
+static const struct kernel_param_ops fas_diag_ops = { .get = fas_diag_get };
+module_param_cb(fas_diag, &fas_diag_ops, NULL, 0444);
+MODULE_PARM_DESC(fas_diag, "read: human-readable FAS diagnostic snapshot");
 
 /* ============================================================================
  * kretprobe 拦截 cgcl_strategy_get_data(cgcl, out)
@@ -2235,14 +2358,23 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		max_ma = g_cgcl.bounds.max_level;
 
 	if (g_active_cfg.ctrl_mode == 1) {
-		int raw_st = atomic_read(&g_cached_shell_temp);
-		int hw_cap_100, t100;
+		int raw_st = get_fresh_shell_temp(now_ns);
+		int hw_cap_100, t100, l_out, l_ieq, l_d, l_cap, l_sb, l_ss, l_sa, l_ext, l_lim;
+		bool force_dbg;
 
 		hw_cap_100 = clamp((max_ma + 50) / 100, 8, 120);
 		t100 = fas_step_locked(now_ns, raw_st, btemp, (cur_ma + 50) / 100, hw_cap_100);
 		target_ma = clamp(t100 * 100, 500, max_ma);
 		sm_last_out = t100;
+		l_out = fas_out_ma; l_ieq = fas_ieq_ma; l_d = fas_last_delta; l_cap = fas_last_hw_cap_ma;
+		l_sb = ch_batt.slope_d10_per_min; l_ss = ch_shell.slope_d10_per_min; l_sa = ch_ap.slope_d10_per_min;
+		l_ext = fas_ext_heat; l_lim = fas_limit_reason;
+		force_dbg = (fas_last_dbg_ns == 0 && l_ext != EXT_HEAT_NONE);
+		if (force_dbg)
+			fas_last_dbg_ns = now_ns;
 		tune_unlock(flags);
+		fas_maybe_log_unlocked("puc", now_ns, raw_st, btemp, l_out, l_ieq, l_d, l_cap,
+				       l_sb, l_ss, l_sa, l_ext, l_lim, force_dbg);
 		if (target_ma > 0 && target_ma != cur_ma) {
 			WRITE_ONCE(*(s32 *)ctx->out_ptr, target_ma);
 			atomic_inc(&stat_overrides);
@@ -2292,11 +2424,10 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	soc = atomic_read(&g_cached_soc);
 	btemp = atomic_read(&g_cached_btemp);
 	vbat = atomic_read(&g_cached_vbat);
-	/* 保留原始拟合壳温用于闭环三通道/双通道自适应判断；无拟合壳温时回退使用电芯温度 */
-	raw_stemp = atomic_read(&g_cached_shell_temp);
-	stemp = (raw_stemp > 0 && raw_stemp <= 750) ? raw_stemp : btemp;
-
 	now_ns = ktime_get_boottime_ns();
+	/* 保留 15s 内新鲜拟合壳温用于闭环判断；超时或无壳温时自动回退电芯单回路 */
+	raw_stemp = get_fresh_shell_temp(now_ns);
+	stemp = (raw_stemp > 0 && raw_stemp <= 750) ? raw_stemp : btemp;
 
 	/* 严守原厂硬件规格上限（fail-closed）：必须成功读取且校验通过才允许接管 */
 	if (g_voocphy.off_temp < 0 || g_voocphy.off_spec < 0)
@@ -2401,19 +2532,34 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 			return 0;
 		}
 
-		if (g_active_cfg.ctrl_mode == 1) {
-			target_100 = fas_step_locked(now_ns, raw_stemp, btemp, (int)cur_max, hw_cap_100);
-			vp_cur_idx = fas_ext_heat ? -2 : 0;
-		} else {
-			/* ctrl_mode == 0: 探进模式（功率优先），低温首档直接跑满硬件/电压上限，升温逐档回落并斜率探进 */
-			int lvl = probe_eval_level_locked(now_ns, stemp);
-			int min_100 = min(hw_cap_100, clamp(hw_cap_100 / 3, 15, 25));
+		{
+			int l_out = 0, l_ieq = 0, l_d = 0, l_cap = 0;
+			int l_sb = 0, l_ss = 0, l_sa = 0, l_ext = 0, l_lim = 0;
+			bool is_fas = (g_active_cfg.ctrl_mode == 1), force_dbg = false;
 
-			target_100 = probe_map_range(lvl, min_100, hw_cap_100);
-			vp_cur_idx = sm_cur_idx;
+			if (is_fas) {
+				target_100 = fas_step_locked(now_ns, raw_stemp, btemp, (int)cur_max, hw_cap_100);
+				vp_cur_idx = fas_ext_heat ? -2 : 0;
+				l_out = fas_out_ma; l_ieq = fas_ieq_ma; l_d = fas_last_delta; l_cap = fas_last_hw_cap_ma;
+				l_sb = ch_batt.slope_d10_per_min; l_ss = ch_shell.slope_d10_per_min; l_sa = ch_ap.slope_d10_per_min;
+				l_ext = fas_ext_heat; l_lim = fas_limit_reason;
+				force_dbg = (fas_last_dbg_ns == 0 && l_ext != EXT_HEAT_NONE);
+				if (force_dbg)
+					fas_last_dbg_ns = now_ns;
+			} else {
+				/* ctrl_mode == 0: 探进模式（功率优先），低温首档直接跑满硬件/电压上限，升温逐档回落并斜率探进 */
+				int lvl = probe_eval_level_locked(now_ns, stemp);
+				int min_100 = min(hw_cap_100, clamp(hw_cap_100 / 3, 15, 25));
+
+				target_100 = probe_map_range(lvl, min_100, hw_cap_100);
+				vp_cur_idx = sm_cur_idx;
+			}
+			sm_last_out = target_100;
+			tune_unlock(flags);
+			if (is_fas)
+				fas_maybe_log_unlocked("voocphy", now_ns, raw_stemp, btemp, l_out, l_ieq, l_d, l_cap,
+						       l_sb, l_ss, l_sa, l_ext, l_lim, force_dbg);
 		}
-		sm_last_out = target_100;
-		tune_unlock(flags);
 
 		atomic_inc(&stat_calls);
 
@@ -2499,8 +2645,9 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		t = READ_ONCE(*ctx->temp);
 		cur_prio = atomic_read(&g_ap_tz_prio);
 		if (t > 10000 && t <= 105000 && prio >= cur_prio) {
-			if (prio > cur_prio)
-				atomic_set(&g_ap_tz_prio, prio);
+			if (prio > cur_prio && atomic_cmpxchg(&g_ap_tz_prio, cur_prio, prio) == cur_prio)
+				pr_info("svooc_tune: locked AP thermal zone '%s' (prio=%d, t=%d)\n",
+					tz_type, prio, t / 100);
 			atomic_set(&g_cached_ap_temp, t / 100);
 			atomic64_set(&g_ap_ts_ns, (s64)ktime_get_boottime_ns());
 		}
@@ -2632,8 +2779,8 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 {
 	unsigned long votable_ptr = (unsigned long)regs->regs[0];
 	unsigned long client_ptr = (unsigned long)regs->regs[1];
-	bool led_on = READ_ONCE(bypass_led_on) || (READ_ONCE(g_active_cfg.ctrl_mode) == 1);
-	bool smart_chg = READ_ONCE(bypass_smart_chg) || (READ_ONCE(g_active_cfg.ctrl_mode) == 1);
+	bool led_on = READ_ONCE(bypass_led_on);
+	bool smart_chg = READ_ONCE(bypass_smart_chg);
 	char vname[28];
 	char cname[28];
 	int soc, btemp, stemp, stop_s, batt_max, safe_max, pmode;
@@ -2766,6 +2913,10 @@ static int shell_temp_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
 	    !atomic_read(&g_cached_charging) || atomic_read(&g_safe_bypass))
 		return 0;
+	/* 仅当至少存在一条健康控流通路时才伪造壳温，防止 voocphy 熔断后原厂温控失明 */
+	if (!((READ_ONCE(voocphy_kp_ok) && atomic_read(&g_vp_canary) >= 0) ||
+	      puc_kp_ok || kp_ok))
+		return 0;
 
 	btemp = atomic_read(&g_cached_btemp);
 	/* 无论当前壳温是否低于 38°C，均先更新过温冷却回差锁存状态 */
@@ -2843,7 +2994,7 @@ static int cpa_req_pre(struct kprobe *p, struct pt_regs *regs)
 	pmode = clamp(READ_ONCE(proto_mode), 0, 4);
 	ptype = (int)regs->regs[1];
 	if (pmode != 0 && proto_is_blocked(pmode, ptype)) {
-		regs->regs[1] = (unsigned long)-1L;
+		regs->regs[1] = 0;
 		return 0;
 	}
 	if (ptype == CPA_PROTO_UFCS)
@@ -2975,8 +3126,10 @@ static int __init svooc_tune_init(void)
 			puc_kp_ok = true;
 	}
 
-	if (register_voocphy_kprobe())
+	if (register_voocphy_kprobe()) {
+		voocphy_kp_registered = true;
 		voocphy_kp_ok = true;
+	}
 	if (register_kretprobe(&tz_krp) == 0)
 		tz_kp_ok = true;
 	if (register_vote_kprobe())
@@ -3003,7 +3156,7 @@ static int __init svooc_tune_init(void)
 	}
 
 	if (READ_ONCE(enable))
-		psy_poll_fn(NULL);
+		mod_delayed_work(system_wq, &psy_poll_dw, 0);
 	pr_info("svooc_tune: ready (enable=%d, ap_max=%d, cgcl=%d, puc=%d, voocphy=%d, vote=%d, shell=%d, cpa=%d/%d, proto=%d, led=%d, smart=%d, full=%d)\n",
 		enable ? 1 : 0, READ_ONCE(ap_max_temp),
 		kp_ok ? 1 : 0, puc_kp_ok ? 1 : 0, voocphy_kp_ok ? 1 : 0,
@@ -3028,8 +3181,9 @@ static void __exit svooc_tune_exit(void)
 		unregister_kprobe(&cpa_power_kp);
 		cpa_power_kp_ok = false;
 	}
-	if (voocphy_kp_ok) {
+	if (voocphy_kp_registered) {
 		unregister_kprobe(&voocphy_kp);
+		voocphy_kp_registered = false;
 		voocphy_kp_ok = false;
 	}
 	if (shell_kp_ok) {

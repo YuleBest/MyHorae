@@ -137,6 +137,7 @@ load_svooc_conf() {
             BYPASS_LED)    case "$_v" in 0|1) BYPASS_LED="$_v" ;; esac ;;
             BYPASS_SMART)  case "$_v" in 0|1) BYPASS_SMART="$_v" ;; esac ;;
             BYPASS_FULL)   case "$_v" in 0|1) BYPASS_FULL="$_v" ;; esac ;;
+            DEBUG_LOG)     case "$_v" in 0|1) DEBUG_LOG="$_v" ;; esac ;;
             CFG_STEPS)     case "$_v" in ""|*[!0-9:,]*) ;; *) CFG_STEPS="$_v" ;; esac ;;
             CFG_CURVE)     case "$_v" in ""|*[!0-9:,]*) ;; *) CFG_CURVE="$_v" ;; esac ;;
             CFG_PUC_CURVE) case "$_v" in ""|*[!0-9:,]*) ;; *) CFG_PUC_CURVE="$_v" ;; esac ;;
@@ -230,6 +231,7 @@ cmd_svooc_tune_reload() {
     TARGET_TEMP=440
     PID_PROFILE=2
     PROTO_MODE=0
+    DEBUG_LOG=1
     if [ -f "$SVOOC_CONF" ]; then
         load_svooc_conf
     else
@@ -251,6 +253,7 @@ CTRL_MODE=1
 TARGET_TEMP=440
 PID_PROFILE=2
 PROTO_MODE=0
+DEBUG_LOG=1
 EOF
     fi
     # 优先从普通充电分协议曲线文件提取 SVOOC / PPS / UFCS 独立曲线
@@ -292,6 +295,7 @@ EOF
     [ -w "$SVOOC_PARAM/target_temp" ] && echo "${TARGET_TEMP:-425}" > "$SVOOC_PARAM/target_temp" 2>/dev/null || true
     [ -w "$SVOOC_PARAM/pid_profile" ] && echo "${PID_PROFILE:-1}" > "$SVOOC_PARAM/pid_profile" 2>/dev/null || true
     [ -w "$SVOOC_PARAM/proto_mode" ] && echo "${PROTO_MODE:-0}" > "$SVOOC_PARAM/proto_mode" 2>/dev/null || true
+    [ -w "$SVOOC_PARAM/debug_log" ] && echo "${DEBUG_LOG:-1}" > "$SVOOC_PARAM/debug_log" 2>/dev/null || true
     echo "1" > "$SVOOC_PARAM/reload" || { echo "ERR: kernel reload rejected"; exit 1; }
     echo "$ENABLE" > "$SVOOC_PARAM/enable" || { echo "ERR: write enable failed"; exit 1; }
     svooc_sync_proto_votables "$ENABLE" "${PROTO_MODE:-0}"
@@ -343,6 +347,7 @@ cmd_svooc_tune_apply() {
     _TARGET="${16:-440}"
     _PROF="${17:-2}"
     _PMODE="${18:-0}"
+    _DBG="${19:-1}"
     echo "$_EN" | grep -qE '^[01]$' || { echo "ERR: invalid enable"; exit 1; }
     echo "$_LED" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_led"; exit 1; }
     echo "$_SMART" | grep -qE '^[01]$' || { echo "ERR: invalid bypass_smart"; exit 1; }
@@ -350,6 +355,7 @@ cmd_svooc_tune_apply() {
     echo "$_MODE" | grep -qE '^[01]$' || { echo "ERR: invalid ctrl_mode"; exit 1; }
     echo "$_PROF" | grep -qE '^[012]$' || { echo "ERR: invalid pid_profile"; exit 1; }
     echo "$_PMODE" | grep -qE '^[0-4]$' || { echo "ERR: invalid proto_mode"; exit 1; }
+    echo "$_DBG" | grep -qE '^[01]$' || { echo "ERR: invalid debug_log"; exit 1; }
     echo "$_STEPS" | grep -qE '^[0-9:,]+$' || { echo "ERR: invalid steps format"; exit 1; }
     for _n in "$_HOLD" "$_HYST" "$_SLOPE" "$_SAFE" "$_BTEMP" "$_SOC" "$_AP" "$_COOL" "$_TARGET"; do
         echo "$_n" | grep -qE '^[0-9]+$' || { echo "ERR: non-numeric param"; exit 1; }
@@ -381,6 +387,7 @@ CTRL_MODE=$_MODE
 TARGET_TEMP=$_TARGET
 PID_PROFILE=$_PROF
 PROTO_MODE=$_PMODE
+DEBUG_LOG=$_DBG
 EOF
     mv -f "$SVOOC_CONF.tmp" "$SVOOC_CONF"
     if [ -d "$SVOOC_PARAM" ] || [ -f "$SVOOC_KO" ]; then

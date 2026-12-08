@@ -2569,6 +2569,7 @@ async function chgRefreshStatus() {
           if ($('svApMaxSlider') && Number(v) >= 45) $('svApMaxSlider').value = v;
         }
         if ($('svBypassFullSwitch') && s.sv_full !== undefined) $('svBypassFullSwitch').checked = Number(s.sv_full) === 1;
+        if ($('svDebugLogSwitch') && s.sv_debug !== undefined) $('svDebugLogSwitch').checked = Number(s.sv_debug) === 1;
         if ($('svBypassLedSwitch') && s.sv_led !== undefined) $('svBypassLedSwitch').checked = Number(s.sv_led) === 1;
         if ($('svBypassSmartSwitch') && s.sv_smart !== undefined) $('svBypassSmartSwitch').checked = Number(s.sv_smart) === 1;
         if ($('svCtrlModeSelect') && s.sv_mode !== undefined) {
@@ -3676,6 +3677,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   const bypassLed = $('svBypassLedSwitch')?.checked ? 1 : 0;
   const bypassSmart = $('svBypassSmartSwitch') ? ($('svBypassSmartSwitch').checked ? 1 : 0) : 1;
   const bypassFull = $('svBypassFullSwitch') ? ($('svBypassFullSwitch').checked ? 1 : 0) : 1;
+  const debugLog = $('svDebugLogSwitch') ? ($('svDebugLogSwitch').checked ? 1 : 0) : 1;
   const ctrlMode = $('svCtrlModeSelect') ? (parseInt($('svCtrlModeSelect').value, 10) === 0 ? 0 : 1) : 1;
   const targetT = $('svTargetTempInput') ? svReadDeci('svTargetTempInput') : 425;
   const pidProf = $('svPidProfileSelect') ? parseInt($('svPidProfileSelect').value, 10) : 1;
@@ -3705,7 +3707,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
     throw new Error(svRangeErrs.join('；'));
   }
   const out = await chgKsuExec(
-    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull} ${coolHyst} ${ctrlMode} ${targetT} ${pidProf} ${protoMode}`
+    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull} ${coolHyst} ${ctrlMode} ${targetT} ${pidProf} ${protoMode} ${debugLog}`
   );
   _svTuneUserEditing = false;
   if (out && out.includes('ERR:')) {

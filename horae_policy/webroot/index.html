@@ -679,6 +679,10 @@
             <span style="font-size:12px">解除智能/夜间慢充 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(拦截 BCC / SLOW_CHG_VOTER)</span></span>
             <input type="checkbox" id="svBypassSmartSwitch" checked onchange="chgMarkPending()" style="accent-color:var(--md-primary);width:16px;height:16px">
           </label>
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer">
+            <span style="font-size:12px">内核调试日志 <span style="font-size:10.5px;color:var(--md-on-surface-variant)">(每 6s 输出 FAS 决策到 dmesg，可查 fas_diag)</span></span>
+            <input type="checkbox" id="svDebugLogSwitch" checked onchange="chgMarkPending()" style="accent-color:var(--md-primary);width:16px;height:16px">
+          </label>
         </div>
         <div style="font-size:11px;color:var(--md-on-surface-variant);margin-top:2px">
           修改参数或开关后，点击右下角「部署」统一保存并热重载内核模块
