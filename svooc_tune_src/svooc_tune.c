@@ -1157,7 +1157,7 @@ static void fas_reset_locked(void)
 /* 单通道 12s 前瞻预测与增量式非对称步进计算 */
 static int calc_chan_delta_ma(int real_temp, int slope_min, int target_temp,
 			      int kp_down, int kp_up, int max_drop,
-			      int max_rise_warm, bool cold_zone)
+			      int max_rise_warm, int max_rise_cold, bool cold_zone)
 {
 	int t_pred = real_temp + (slope_min / 5);
 	int err = target_temp - t_pred;
@@ -1178,8 +1178,7 @@ static int calc_chan_delta_ma(int real_temp, int slope_min, int target_temp,
 		return drop;
 	} else {
 		int rise = (err * kp_up) / 10;
-		/* 小碎步升功率：冷启动区单步上限由 500mA 收紧至 200mA，防止大跨步直接顶穿电压保护 */
-		int max_rise = cold_zone ? 200 : max_rise_warm;
+		int max_rise = cold_zone ? max_rise_cold : max_rise_warm;
 
 		if (rise < 100)
 			return 0;
@@ -1198,7 +1197,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	bool has_shell = (raw_stemp > 0 && raw_stemp <= 750);
 	bool ap_fresh = false;
 	int tgt_shell, tgt_batt, ap_t = 0, ap_ceil;
-	int kp_dn, kp_up, max_drop, max_rise_warm, floor_ma, prof;
+	int kp_dn, kp_up, max_drop, max_rise_warm, max_rise_cold, floor_ma, prof;
 	int d_shell = 0, d_batt = 0, delta = 0;
 	int dom_temp, dom_tgt, dom_slope, hw_cap_ma;
 	int prev_ext = fas_ext_heat;
@@ -1208,13 +1207,11 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 
 	hw_cap_ma = clamp(hw_cap_100, 5, 120) * 100;
 	if (fas_out_ma <= 0) {
-		int init_100 = (cur_max_100 >= 25 && cur_max_100 <= hw_cap_100) ?
-			       cur_max_100 : hw_cap_100;
 		int ieq_lo = min(2200, hw_cap_ma);
-
-		/* 软启动封顶 3.5A 母线，配合小碎步爬坡防止低温高内阻首拍冲顶触发 OVP 归零 */
-		if (init_100 > 35)
-			init_100 = 35;
+		/* 按本机硬件上限 65% 比例软启动（零硬编码安培数），再平滑自适应爬坡 */
+		int soft_100 = max_t(int, min(20, hw_cap_100), (hw_cap_100 * 65) / 100);
+		int init_100 = (cur_max_100 >= 20 && cur_max_100 <= hw_cap_100) ?
+			       min(cur_max_100, soft_100) : soft_100;
 
 		fas_out_ma = init_100 * 100;
 		fas_ieq_ma = clamp((hw_cap_ma * 65) / 100, ieq_lo, hw_cap_ma);
@@ -1278,14 +1275,19 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	}
 
 	prof = clamp(g_active_cfg.pid_profile, 0, 2);
+	/* 按本机 hw_cap_ma 自适应冷启动步长（约 5% 硬件上限/拍，对齐 100mA，范围 200..500mA） */
+	max_rise_cold = clamp_t(int, ((hw_cap_ma / 20) / 100) * 100, 200, 500);
 	if (prof == 0) {
-		kp_dn = 180; kp_up = 100; max_drop = -300; max_rise_warm = 100;
+		kp_dn = 180; kp_up = 100; max_drop = -300;
+		max_rise_warm = 100; max_rise_cold = min_t(int, max_rise_cold, 200);
 		floor_ma = 1200; warm_dwell_ns = 6000000000ULL;
 	} else if (prof == 2) {
-		kp_dn = 120; kp_up = 160; max_drop = -200; max_rise_warm = 200;
+		kp_dn = 120; kp_up = 180; max_drop = -200;
+		max_rise_warm = clamp_t(int, ((hw_cap_ma / 25) / 100) * 100, 200, 300);
 		floor_ma = 2200; warm_dwell_ns = 4000000000ULL;
 	} else {
-		kp_dn = 140; kp_up = 130; max_drop = -300; max_rise_warm = 100;
+		kp_dn = 140; kp_up = 140; max_drop = -300;
+		max_rise_warm = 200; max_rise_cold = min_t(int, max_rise_cold, 300);
 		floor_ma = 1800; warm_dwell_ns = 4000000000ULL;
 	}
 
@@ -1294,10 +1296,10 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 
 	/* 4. 独立双回路 Min-Select */
 	d_batt = calc_chan_delta_ma(btemp, ch_batt.slope_d10_per_min, tgt_batt,
-				    kp_dn, kp_up, max_drop, max_rise_warm, cold_zone);
+				    kp_dn, kp_up, max_drop, max_rise_warm, max_rise_cold, cold_zone);
 	if (has_shell) {
 		d_shell = calc_chan_delta_ma(raw_stemp, ch_shell.slope_d10_per_min, tgt_shell,
-					     kp_dn, kp_up, max_drop, max_rise_warm, cold_zone);
+					     kp_dn, kp_up, max_drop, max_rise_warm, max_rise_cold, cold_zone);
 		if (d_shell <= d_batt) {
 			delta = d_shell;
 			dom_temp = raw_stemp;
@@ -1339,7 +1341,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		ibus_est = atomic_read(&g_is_dual_cell) ? ibat_ma : (ibat_ma / 2);
 	if (dom_temp >= dom_tgt - 15 && dom_temp <= dom_tgt + 10 &&
 	    now_ns >= fas_ieq_freeze_until_ns &&
-	    vbat < (get_vfull_mv() - 150) &&
+	    vbat < get_vfull_mv() &&
 	    ibus_est >= 500 &&
 	    abs(ibus_est - fas_out_ma) <= 800 &&
 	    (fas_last_ieq_ns == 0 || now_ns - fas_last_ieq_ns >= 6000000000ULL)) {
@@ -1373,28 +1375,6 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		}
 	}
 
-	/* 6.5 跨机型动态相对电压护栏（基于 FV_MAX / VOLTAGE_MAX_DESIGN 自动计算余量，零硬编码） */
-	{
-		int v_full = get_vfull_mv();
-
-		if (vbat >= v_full - 100) {
-			if (delta > -300)
-				delta = -300;
-			fas_limit_reason = LIMIT_OEM_CV;
-		} else if (vbat >= v_full - 130) {
-			if (delta > -200)
-				delta = -200;
-			if (fas_limit_reason == LIMIT_NONE)
-				fas_limit_reason = LIMIT_OEM_CV;
-		} else if (vbat >= v_full - 160 && delta > 0) {
-			delta = 0;
-			if (fas_limit_reason == LIMIT_NONE)
-				fas_limit_reason = LIMIT_OEM_CV;
-		} else if (vbat >= v_full - 250 && delta > 100) {
-			delta = 100;
-		}
-	}
-
 	/* 7. 中温软着陆锚定（仅使用 60s 内新鲜学习到的 fas_ieq_ma，防陈旧低值拖慢恢复爬坡） */
 	if (!cold_zone && delta > 0 && fas_ieq_ma >= 800 &&
 	    fas_last_ieq_ns != 0 && now_ns >= fas_last_ieq_ns &&
@@ -1419,7 +1399,8 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		fas_out_ma = floor_ma;
 	}
 
-	if (vbat >= (get_vfull_mv() - 180) && fas_limit_reason == LIMIT_NONE)
+	if (cur_max_100 > 0 && cur_max_100 == hw_cap_100 && fas_out_ma >= hw_cap_ma &&
+	    fas_limit_reason == LIMIT_NONE)
 		fas_limit_reason = LIMIT_OEM_CV;
 
 	fas_last_delta = delta;
@@ -2567,7 +2548,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 			u64 vbat_ts = (u64)atomic64_read(&g_vbat_ts_ns);
 
 			if (now_ns >= vbat_ts && (now_ns - vbat_ts) < 10ULL * 1000000000ULL &&
-			    vbat > 2500 && vbat < (get_vfull_mv() - 180))
+			    vbat > 2500 && cur_max > 15 && soc < 60)
 				cc_safe = true;
 		}
 		hw_cap_100 = (int)temp_curr;
@@ -2650,8 +2631,8 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 
 		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
 
-		/* 仅解除原厂异常 6W 锁流 (full_lim <= 15) 且低电压 (< v_full - 280mV)；绝不覆写正常 FCL 过压限流 */
-		if (cc_safe && vbat < (get_vfull_mv() - 280) && g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) &&
+		/* 仅解除原厂异常 6W 锁流 (full_lim <= 15，且原厂电压阶梯 cur_max > 15 处于低电量区)；绝不覆写正常 FCL 过压限流 */
+		if (cc_safe && g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) &&
 		    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
 		    full_lim > 0 && full_lim <= 15 && full_lim < (u32)target_100) {
 			WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_full), (u32)target_100);
