@@ -18,6 +18,7 @@
 #include <linux/kernel.h>
 #include <linux/kprobes.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/power_supply.h>
@@ -977,6 +978,7 @@ static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
 static atomic64_t g_shell_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_ap_temp = ATOMIC_INIT(0);
 static atomic64_t g_ap_ts_ns = ATOMIC64_INIT(0);
+static atomic_t g_ap_tz_prio = ATOMIC_INIT(0);
 static atomic64_t g_btemp_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_ibat_ma = ATOMIC_INIT(0);
 static atomic_t g_cached_pwr_mw = ATOMIC_INIT(0);
@@ -989,13 +991,16 @@ static atomic_t sm_btemp_latched = ATOMIC_INIT(0);
 static atomic_t stat_calls = ATOMIC_INIT(0);
 static atomic_t stat_overrides = ATOMIC_INIT(0);
 
-/* 三通道独立 8 点前后半窗均值差分观察器（2s 主周期下跨度 14~16s，群延迟 ~4s，纯整数） */
+/* 三通道独立 8 点前后半窗均值差分观察器（按真实采样时间戳归一化，兼容任意 Hook 节拍，纯整数） */
 #define TEMP_WIN_SIZE 8
+#define TEMP_WIN_MAX_GAP_NS 30000000000ULL /* 超过 30s 断档自动重置窗口防陈旧拼接 */
 struct thermal_chan {
-	int hist[TEMP_WIN_SIZE]; /* 历史真实温度 (0.1°C) */
+	int hist[TEMP_WIN_SIZE];   /* 历史真实温度 (0.1°C) */
+	u64 ts_ns[TEMP_WIN_SIZE];  /* 对应采样时间戳 (ns) */
+	u64 last_ts_ns;
 	u8  idx;
 	u8  count;
-	int slope_d10_per_min;   /* 温升斜率 (0.1°C/min) */
+	int slope_d10_per_min;     /* 温升斜率 (0.1°C/min) */
 };
 
 enum limit_reason_t {
@@ -1028,35 +1033,64 @@ static int fas_ext_heat;           /* enum ext_heat_t: 0/1/2 */
 static int fas_limit_reason;       /* enum limit_reason_t */
 static int g_unplug_ticks;         /* 连续非充电计数（防 SVOOC 握手切换 1 拍抖动） */
 static int g_bypass_clear_ticks;   /* 红线解除需连续稳定 3 周期防抖 */
+static bool g_had_hard_fault;      /* 标记是否经历过硬故障旁路（防止重置 fas_out_ma 后跳过 3 周期防抖） */
 
 static void thermal_chan_reset(struct thermal_chan *ch)
 {
 	ch->idx = 0;
 	ch->count = 0;
+	ch->last_ts_ns = 0;
 	ch->slope_d10_per_min = 0;
 }
 
-static void thermal_chan_push(struct thermal_chan *ch, int real_temp_d10)
+static void thermal_chan_push(struct thermal_chan *ch, int real_temp_d10, u64 now_ns)
 {
 	int old_sum = 0, new_sum = 0;
+	u64 t0, old_rel = 0, new_rel = 0, dt_ms;
+	s64 slope_raw;
 	int i, pos;
 
+	/* 若采样间隔断档超过 30s（如长时间休眠或旁路），重置窗口避免陈旧温度拼接 */
+	if (ch->count > 0 && ch->last_ts_ns != 0 &&
+	    (now_ns < ch->last_ts_ns || (now_ns - ch->last_ts_ns) > TEMP_WIN_MAX_GAP_NS))
+		thermal_chan_reset(ch);
+
 	ch->hist[ch->idx] = real_temp_d10;
+	ch->ts_ns[ch->idx] = now_ns;
+	ch->last_ts_ns = now_ns;
 	ch->idx = (ch->idx + 1) % TEMP_WIN_SIZE;
 	if (ch->count < TEMP_WIN_SIZE) {
 		ch->count++;
 		ch->slope_d10_per_min = 0;
 		return;
 	}
+	t0 = ch->ts_ns[ch->idx]; /* 窗口内最早采样点 */
 	for (i = 0; i < TEMP_WIN_SIZE; i++) {
+		u64 rel;
+
 		pos = (ch->idx + i) % TEMP_WIN_SIZE;
-		if (i < 4)
+		rel = (ch->ts_ns[pos] >= t0) ? (ch->ts_ns[pos] - t0) : 0;
+		if (i < 4) {
 			old_sum += ch->hist[pos];
-		else
+			old_rel += rel;
+		} else {
 			new_sum += ch->hist[pos];
+			new_rel += rel;
+		}
 	}
-	/* 中心距 4*2s = 8s -> 分钟斜率 = ((new_sum - old_sum)/4) * (60/8) = *15/8 */
-	ch->slope_d10_per_min = clamp(((new_sum - old_sum) * 15) / 8, -100, 150);
+	if (new_rel <= old_rel) {
+		ch->slope_d10_per_min = 0;
+		return;
+	}
+	/* 前后半窗时间中心距 dt_ms = ((new_rel - old_rel) / 4) / 1e6 */
+	dt_ms = (new_rel - old_rel) / 4000000ULL;
+	if (dt_ms < 1000 || dt_ms > 120000) {
+		ch->slope_d10_per_min = 0;
+		return;
+	}
+	/* 分钟斜率 = ((new_sum - old_sum)/4) * (60000 / dt_ms) = (new_sum - old_sum) * 15000 / dt_ms */
+	slope_raw = div_s64((s64)(new_sum - old_sum) * 15000LL, (s64)dt_ms);
+	ch->slope_d10_per_min = clamp_t(int, (int)slope_raw, -100, 150);
 }
 
 static void fas_reset_locked(void)
@@ -1090,6 +1124,8 @@ static int calc_chan_delta_ma(int real_temp, int slope_min, int target_temp,
 	if (err < 0) {
 		int drop = (err * kp_down) / 10;
 
+		/* 按 100mA 步进对齐，与升流及 100mA 返回口径一致，消除累积截断偏移 */
+		drop = ((drop - 50) / 100) * 100;
 		if (drop > -100)
 			drop = -100;
 		if (drop < max_drop)
@@ -1145,10 +1181,10 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	}
 	fas_last_tick_ns = now_ns;
 
-	/* 1. 三通道独立入环与独立求导（彻底消灭通道切换微分尖峰） */
-	thermal_chan_push(&ch_batt, btemp);
+	/* 1. 三通道独立入环与独立求导（按真实时间戳归一化，消除被动回调间隔漂移导致的斜率失真） */
+	thermal_chan_push(&ch_batt, btemp, now_ns);
 	if (has_shell)
-		thermal_chan_push(&ch_shell, raw_stemp);
+		thermal_chan_push(&ch_shell, raw_stemp, now_ns);
 
 	ap_ceil = READ_ONCE(ap_max_temp);
 	ap_t = atomic_read(&g_cached_ap_temp);
@@ -1156,25 +1192,10 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	if (ap_t > 100 && ap_t <= 1050 &&
 	    ap_ts != 0 && now_ns >= ap_ts && (now_ns - ap_ts) < 10000000000ULL) {
 		ap_fresh = true;
-		thermal_chan_push(&ch_ap, ap_t);
+		thermal_chan_push(&ch_ap, ap_t, now_ns);
 	}
 
-	/* 2. 双条件热梯度外热判定（按实机校验阈值，彻底告别脆弱的 slope/P_W 除法） */
-	pwr_w = atomic_read(&g_cached_pwr_mw) / 1000;
-	if (ap_fresh && (ap_t - btemp) >= 100 && ap_t >= 520 && ch_ap.slope_d10_per_min >= 6) {
-		fas_ext_heat = EXT_HEAT_SOC;
-	} else if (pwr_w >= 15 &&
-		   (ch_batt.slope_d10_per_min >= 8 || (has_shell && ch_shell.slope_d10_per_min >= 8)) &&
-		   (!ap_fresh || ch_ap.slope_d10_per_min <= 4)) {
-		fas_ext_heat = EXT_HEAT_ENV;
-	} else if (fas_ext_heat != EXT_HEAT_NONE &&
-		   ch_batt.slope_d10_per_min <= 3 &&
-		   (!has_shell || ch_shell.slope_d10_per_min <= 3) &&
-		   (!ap_fresh || ch_ap.slope_d10_per_min <= 3)) {
-		fas_ext_heat = EXT_HEAT_NONE;
-	}
-
-	/* 3. 计算壳温与电芯独立目标，并根据阻尼档位设定非对称增益与保底电流 */
+	/* 2. 先计算壳温与电芯独立目标，供外热低温门禁与双回路控流共用 */
 	tgt_shell = clamp(g_active_cfg.target_temp, 350, 470);
 	if (tgt_shell > g_active_cfg.max_safe_temp - 5)
 		tgt_shell = g_active_cfg.max_safe_temp - 5;
@@ -1186,6 +1207,23 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		tgt_batt = tgt_shell;
 		if (tgt_batt > g_active_cfg.batt_max_temp - 15)
 			tgt_batt = g_active_cfg.batt_max_temp - 15;
+	}
+
+	/* 3. 双条件热梯度外热判定（EXT_HEAT_ENV 增加最低温热门槛，防止 30°C 以下冷机正常升温误锁升） */
+	pwr_w = atomic_read(&g_cached_pwr_mw) / 1000;
+	if (ap_fresh && (ap_t - btemp) >= 100 && ap_t >= 520 && ch_ap.slope_d10_per_min >= 6) {
+		fas_ext_heat = EXT_HEAT_SOC;
+	} else if (pwr_w >= 15 &&
+		   (btemp >= max_t(int, 340, tgt_batt - 80) ||
+		    (has_shell && raw_stemp >= max_t(int, 330, tgt_shell - 80))) &&
+		   (ch_batt.slope_d10_per_min >= 8 || (has_shell && ch_shell.slope_d10_per_min >= 8)) &&
+		   (!ap_fresh || ch_ap.slope_d10_per_min <= 4)) {
+		fas_ext_heat = EXT_HEAT_ENV;
+	} else if (fas_ext_heat != EXT_HEAT_NONE &&
+		   ch_batt.slope_d10_per_min <= 3 &&
+		   (!has_shell || ch_shell.slope_d10_per_min <= 3) &&
+		   (!ap_fresh || ch_ap.slope_d10_per_min <= 3)) {
+		fas_ext_heat = EXT_HEAT_NONE;
 	}
 
 	prof = clamp(g_active_cfg.pid_profile, 0, 2);
@@ -1371,7 +1409,15 @@ static void psy_poll_fn(struct work_struct *work)
 				atomic_set(&g_is_dual_cell, 1);
 				mv /= 2;
 			} else if (mv >= 2500) {
-				atomic_set(&g_is_dual_cell, 0);
+				union power_supply_propval vmax;
+				bool design_dual = false;
+
+				if (power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN, &vmax) == 0) {
+					int dmv = vmax.intval > 100000 ? (vmax.intval / 1000) : vmax.intval;
+					if (dmv > 5500)
+						design_dual = true;
+				}
+				atomic_set(&g_is_dual_cell, design_dual ? 1 : 0);
 			}
 			if (mv >= 2500 && mv <= 5000) {
 				cur_vbat = mv;
@@ -1424,6 +1470,7 @@ static void psy_poll_fn(struct work_struct *work)
 		atomic_set(&g_safe_bypass, 1);
 		g_bypass_clear_ticks = 0;
 		if (++g_unplug_ticks >= 2) {
+			g_had_hard_fault = false;
 			atomic_set(&sm_stemp_latched, 0);
 			atomic_set(&sm_btemp_latched, 0);
 			atomic_set(&g_cached_shell_temp, 0);
@@ -1467,16 +1514,26 @@ static void psy_poll_fn(struct work_struct *work)
 			hard_fault = true;
 
 		if (hard_fault) {
-			atomic_set(&g_safe_bypass, 1);
+			bool was_bypass = (atomic_xchg(&g_safe_bypass, 1) != 0);
+
 			g_bypass_clear_ticks = 0;
+			g_had_hard_fault = true;
 			tune_lock(&flags);
+			if (!was_bypass)
+				fas_reset_locked();
 			fas_limit_reason = LIMIT_SAFE_BYPASS;
 			tune_unlock(flags);
 		} else if (atomic_read(&g_safe_bypass)) {
-			/* 从安全旁路恢复需连续稳定 3 个周期防抖（刚插电首次快速就绪） */
-			if (++g_bypass_clear_ticks >= 3 || fas_out_ma == 0) {
+			int cur_out;
+
+			tune_lock(&flags);
+			cur_out = fas_out_ma;
+			tune_unlock(flags);
+			/* 硬故障恢复严格执行 3 周期防抖；仅刚插电冷启动允许快速就绪 */
+			if (++g_bypass_clear_ticks >= 3 || (!g_had_hard_fault && cur_out == 0)) {
 				atomic_set(&g_safe_bypass, 0);
 				g_bypass_clear_ticks = 0;
+				g_had_hard_fault = false;
 			}
 		}
 	}
@@ -1512,6 +1569,8 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		atomic_set(&g_puc_proto, PUC_PROTO_NONE);
 		g_unplug_ticks = 0;
 		g_bypass_clear_ticks = 0;
+		g_had_hard_fault = false;
+		atomic_set(&g_ap_tz_prio, 0);
 		tune_lock(&flags);
 		g_pps_seen_max_ma = 0;
 		g_ufcs_seen_max_ma = 0;
@@ -2418,24 +2477,33 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		return 0;
 	{
 		const char *tz_type;
+		int prio = 0, cur_prio;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		tz_type = thermal_zone_device_type(ctx->tz);
 #else
 		tz_type = ctx->tz->type;
 #endif
-		if (!tz_type ||
-		    (strcmp(tz_type, "ap_ntc") != 0 &&
-		     strcmp(tz_type, "sys-therm-0") != 0 &&
-		     strcmp(tz_type, "pm7550ba_tz") != 0))
+		if (!tz_type)
 			return 0;
-	}
+		if (strcmp(tz_type, "ap_ntc") == 0)
+			prio = 3;
+		else if (strcmp(tz_type, "sys-therm-0") == 0)
+			prio = 2;
+		else if (strcmp(tz_type, "pm7550ba_tz") == 0)
+			prio = 1;
+		else
+			return 0;
 
-	/* 始终先记录未篡改的真实 AP 温度与时间戳，确保安全监督器与冷却恢复永不自污染 */
-	t = READ_ONCE(*ctx->temp);
-	if (t > 10000 && t <= 105000) {
-		atomic_set(&g_cached_ap_temp, t / 100);
-		atomic64_set(&g_ap_ts_ns, (s64)ktime_get_boottime_ns());
+		/* 始终先记录未篡改的真实 AP 温度；按优先级锁定单一温区防止多传感器并存时乒乓串扰 */
+		t = READ_ONCE(*ctx->temp);
+		cur_prio = atomic_read(&g_ap_tz_prio);
+		if (t > 10000 && t <= 105000 && prio >= cur_prio) {
+			if (prio > cur_prio)
+				atomic_set(&g_ap_tz_prio, prio);
+			atomic_set(&g_cached_ap_temp, t / 100);
+			atomic64_set(&g_ap_ts_ns, (s64)ktime_get_boottime_ns());
+		}
 	}
 
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
