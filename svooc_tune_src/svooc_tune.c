@@ -1257,13 +1257,13 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 			tgt_batt = g_active_cfg.batt_max_temp - 15;
 	}
 
-	/* 3. 双条件热梯度外热判定（EXT_HEAT_ENV 增加最低温热门槛，防止 30°C 以下冷机正常升温误锁升） */
+	/* 3. 双条件热梯度外热判定（EXT_HEAT_ENV 仅在逼近目标温度 0.5°C 以内才触发，绝不锁死正常热身爬坡） */
 	pwr_w = atomic_read(&g_cached_pwr_mw) / 1000;
 	if (ap_fresh && (ap_t - btemp) >= 100 && ap_t >= 520 && ch_ap.slope_d10_per_min >= 6) {
 		fas_ext_heat = EXT_HEAT_SOC;
 	} else if (pwr_w >= 15 &&
-		   (btemp >= max_t(int, 340, tgt_batt - 80) ||
-		    (has_shell && raw_stemp >= max_t(int, 330, tgt_shell - 80))) &&
+		   (btemp >= tgt_batt - 5 ||
+		    (has_shell && raw_stemp >= tgt_shell - 5)) &&
 		   (ch_batt.slope_d10_per_min >= 8 || (has_shell && ch_shell.slope_d10_per_min >= 8)) &&
 		   (!ap_fresh || ch_ap.slope_d10_per_min <= 4)) {
 		fas_ext_heat = EXT_HEAT_ENV;
