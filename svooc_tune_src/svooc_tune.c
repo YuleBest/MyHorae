@@ -977,6 +977,8 @@ static atomic_t g_puc_proto = ATOMIC_INIT(PUC_PROTO_NONE);
 static atomic_t g_cached_soc = ATOMIC_INIT(100);
 static atomic_t g_cached_btemp = ATOMIC_INIT(480);
 static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
+static atomic_t g_cached_fv_max_mv = ATOMIC_INIT(0);
+static atomic_t g_design_vfull_mv = ATOMIC_INIT(0);
 static atomic_t g_vbat_valid = ATOMIC_INIT(0);
 static atomic64_t g_vbat_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
@@ -1049,6 +1051,19 @@ static int fas_limit_reason;       /* enum limit_reason_t */
 static int g_unplug_ticks;         /* 连续非充电计数（防 SVOOC 握手切换 1 拍抖动） */
 static int g_bypass_clear_ticks;   /* 红线解除需连续稳定 3 周期防抖 */
 static bool g_had_hard_fault;      /* 标记是否经历过硬故障旁路（防止重置 fas_out_ma 后跳过 3 周期防抖） */
+
+/* 动态获取本机单节等效满电截止电压 (mV)：优先 FV_MAX 投票值 -> VOLTAGE_MAX_DESIGN -> 兜底 4480mV */
+static int get_vfull_mv(void)
+{
+	int fv = atomic_read(&g_cached_fv_max_mv);
+
+	if (fv >= 4100 && fv <= 4700)
+		return fv;
+	fv = atomic_read(&g_design_vfull_mv);
+	if (fv >= 4100 && fv <= 4700)
+		return fv;
+	return 4480;
+}
 
 /* 读取 15s 内新鲜的拟合壳温，超时返回 0（自动回退为电芯单回路，避免陈旧壳温误导） */
 static int get_fresh_shell_temp(u64 now_ns)
@@ -1316,7 +1331,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	ibus_est = atomic_read(&g_is_dual_cell) ? ibat_ma : (ibat_ma / 2);
 	if (dom_temp >= dom_tgt - 15 && dom_temp <= dom_tgt + 10 &&
 	    now_ns >= fas_ieq_freeze_until_ns &&
-	    vbat < 4350 &&
+	    vbat < (get_vfull_mv() - 150) &&
 	    ibus_est >= 500 &&
 	    abs(ibus_est - fas_out_ma) <= 800 &&
 	    (fas_last_ieq_ns == 0 || now_ns - fas_last_ieq_ns >= 6000000000ULL)) {
@@ -1350,22 +1365,26 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		}
 	}
 
-	/* 6.5 三级电压考察与及时刹车：临近高压进一步缩小碎步、提前锁升、超压主动回拉防 OVP 归零 */
-	if (vbat >= 4380) {
-		if (delta > -300)
-			delta = -300;
-		fas_limit_reason = LIMIT_OEM_CV;
-	} else if (vbat >= 4340) {
-		if (delta > -200)
-			delta = -200;
-		if (fas_limit_reason == LIMIT_NONE)
+	/* 6.5 跨机型动态相对电压护栏（基于 FV_MAX / VOLTAGE_MAX_DESIGN 自动计算余量，零硬编码） */
+	{
+		int v_full = get_vfull_mv();
+
+		if (vbat >= v_full - 100) {
+			if (delta > -300)
+				delta = -300;
 			fas_limit_reason = LIMIT_OEM_CV;
-	} else if (vbat >= 4280 && delta > 0) {
-		delta = 0;
-		if (fas_limit_reason == LIMIT_NONE)
-			fas_limit_reason = LIMIT_OEM_CV;
-	} else if (vbat >= 4200 && delta > 100) {
-		delta = 100;
+		} else if (vbat >= v_full - 130) {
+			if (delta > -200)
+				delta = -200;
+			if (fas_limit_reason == LIMIT_NONE)
+				fas_limit_reason = LIMIT_OEM_CV;
+		} else if (vbat >= v_full - 160 && delta > 0) {
+			delta = 0;
+			if (fas_limit_reason == LIMIT_NONE)
+				fas_limit_reason = LIMIT_OEM_CV;
+		} else if (vbat >= v_full - 250 && delta > 100) {
+			delta = 100;
+		}
 	}
 
 	/* 7. 中温软着陆锚定（仅使用 60s 内新鲜学习到的 fas_ieq_ma，防陈旧低值拖慢恢复爬坡） */
@@ -1417,10 +1436,10 @@ static void fas_maybe_log_unlocked(const char *tag, u64 now_ns, int st, int bt,
 	if (!force_log && prev != 0 && now_ns >= prev && (now_ns - prev) < 6000000000ULL)
 		return;
 	atomic64_set(&last_log_ns, (s64)now_ns);
-	pr_info("svooc_tune: [%s] st=%d bt=%d ap=%d(p%d) slope=%d/%d/%d pwr=%dW vbat=%d ibat=%d dual=%d ext=%d lim=%d d=%d out=%d ieq=%d cap=%d\n",
+	pr_info("svooc_tune: [%s] st=%d bt=%d ap=%d(p%d) slope=%d/%d/%d pwr=%dW vbat=%d/%d ibat=%d dual=%d ext=%d lim=%d d=%d out=%d ieq=%d cap=%d\n",
 		tag, st, bt, atomic_read(&g_cached_ap_temp), atomic_read(&g_ap_tz_prio),
 		sb, ss, sa, atomic_read(&g_cached_pwr_mw) / 1000,
-		atomic_read(&g_cached_vbat), atomic_read(&g_cached_ibat_ma),
+		atomic_read(&g_cached_vbat), get_vfull_mv(), atomic_read(&g_cached_ibat_ma),
 		atomic_read(&g_is_dual_cell), ext, limit, delta, out_ma, ieq_ma, hw_cap_ma);
 }
 
@@ -1484,19 +1503,27 @@ static void psy_poll_fn(struct work_struct *work)
 		if (power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val) == 0) {
 			int mv = val.intval > 100000 ? (val.intval / 1000) : val.intval;
 
-			if (mv > 5500) {
-				atomic_set(&g_is_dual_cell, 1);
-				mv /= 2;
-			} else if (mv >= 2500) {
+			{
 				union power_supply_propval vmax;
 				bool design_dual = false;
 
-				if (power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN, &vmax) == 0) {
+				if (power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN, &vmax) == 0 ||
+				    power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_MAX, &vmax) == 0) {
 					int dmv = vmax.intval > 100000 ? (vmax.intval / 1000) : vmax.intval;
-					if (dmv > 5500)
+
+					if (dmv > 5500) {
 						design_dual = true;
+						dmv /= 2;
+					}
+					if (dmv >= 4100 && dmv <= 4700)
+						atomic_set(&g_design_vfull_mv, dmv);
 				}
-				atomic_set(&g_is_dual_cell, design_dual ? 1 : 0);
+				if (mv > 5500) {
+					atomic_set(&g_is_dual_cell, 1);
+					mv /= 2;
+				} else if (mv >= 2500) {
+					atomic_set(&g_is_dual_cell, design_dual ? 1 : 0);
+				}
 			}
 			if (mv >= 2500 && mv <= 5000) {
 				cur_vbat = mv;
@@ -2022,14 +2049,14 @@ static int fas_diag_get(char *buf, const struct kernel_param *kp)
 
 	return scnprintf(buf, PAGE_SIZE,
 		"en=%d chg=%d bypass=%d fault=%#x mode=%d tgt=%d prof=%d "
-		"soc=%d vbat=%d ibat=%d dual=%d pwr=%dW "
+		"soc=%d vbat=%d/%d ibat=%d dual=%d pwr=%dW "
 		"st=%d(%ldms) bt=%d(%ldms) ap=%d(%ldms,p%d) "
 		"slope=%d/%d/%d ext=%d lim=%d d=%d out=%d ieq=%d cap=%d "
 		"vp_reg=%d vp_ok=%d vp_can=%d\n",
 		READ_ONCE(enable) ? 1 : 0, atomic_read(&g_cached_charging),
 		atomic_read(&g_safe_bypass), atomic_read(&g_fault_mask),
 		mode, tgt, prof,
-		atomic_read(&g_cached_soc), atomic_read(&g_cached_vbat),
+		atomic_read(&g_cached_soc), atomic_read(&g_cached_vbat), get_vfull_mv(),
 		atomic_read(&g_cached_ibat_ma), atomic_read(&g_is_dual_cell),
 		atomic_read(&g_cached_pwr_mw) / 1000,
 		atomic_read(&g_cached_shell_temp), st_age,
@@ -2518,6 +2545,11 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 			hw_cap_100 = (int)spec_curr;
 		if (cur_max > 0 && cur_max <= 150 && (int)cur_max < hw_cap_100)
 			hw_cap_100 = (int)cur_max;
+		/* 联动原厂 FCL 实时过压限流 (full_lim > 15)：直接纳入上限，零硬编码适配各机型电荷泵压降 */
+		if (g_voocphy.off_full >= 0 &&
+		    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
+		    full_lim > 15 && full_lim <= 150 && (int)full_lim < hw_cap_100)
+			hw_cap_100 = (int)full_lim;
 		if (hw_cap_100 < 5)
 			return 0;
 		if (hw_cap_100 > 120)
@@ -2588,8 +2620,8 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 
 		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
 
-		/* 仅解除原厂异常 6W 锁流 (full_lim <= 15) 且低电压 (<4.20V)；绝不覆写正常 FCL 过压限流 (如 46 档) */
-		if (cc_safe && vbat < 4200 && g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) &&
+		/* 仅解除原厂异常 6W 锁流 (full_lim <= 15) 且低电压 (< v_full - 280mV)；绝不覆写正常 FCL 过压限流 */
+		if (cc_safe && vbat < (get_vfull_mv() - 280) && g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) &&
 		    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
 		    full_lim > 0 && full_lim <= 15 && full_lim < (u32)target_100) {
 			WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_full), (u32)target_100);
@@ -2861,6 +2893,21 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 
 	if (!have_vname && !get_votable_name(votable_ptr, vname, sizeof(vname)))
 		return 0;
+
+	/* 只读监听 FV_MAX 投票以动态获取本机实时满电截止电压（绝不修改 FV_MAX） */
+	if (strcmp(vname, "FV_MAX") == 0) {
+		if (regs->regs[2]) {
+			int fv = (int)regs->regs[3];
+
+			if (fv > 100000)
+				fv /= 1000;
+			if (fv > 5500)
+				fv /= 2;
+			if (fv >= 4100 && fv <= 4700)
+				atomic_set(&g_cached_fv_max_mv, fv);
+		}
+		return 0;
+	}
 
 	is_vooc_allow = (strcmp(vname, "VOOC_NOT_ALLOW") == 0);
 	is_vooc_disable = (strcmp(vname, "VOOC_DISABLE") == 0);
