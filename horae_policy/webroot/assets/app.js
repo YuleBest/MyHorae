@@ -115,11 +115,13 @@ function setThemePref(pref) {
     }
     const savedHue = localStorage.getItem('horae_monet_hue');
     if (savedHue !== null && savedHue !== '') {
-      userCustomHue = true;
       const h = parseInt(savedHue, 10);
-      document.documentElement.style.setProperty('--seed-h', h);
-      const lbl = $('monetLabel');
-      if (lbl) lbl.textContent = `自定义色 (${h}°)`;
+      if (Number.isFinite(h) && h >= 0 && h <= 360) {
+        userCustomHue = true;
+        document.documentElement.style.setProperty('--seed-h', h);
+        const lbl = $('monetLabel');
+        if (lbl) lbl.textContent = `自定义色 (${h}°)`;
+      }
     }
   } catch (e) {}
   setTimeout(updateAppearanceControls, 0);
@@ -1586,14 +1588,19 @@ async function loadLiveZones(silent = false) {
     const topItems = items.slice(0, 16);
     const keySig = topItems.map(it => it.k).join('|');
 
+    const escAttr = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     if (keySig !== _renderedSensorKeys || !box.querySelector('[data-sensor-val]')) {
       _renderedSensorKeys = keySig;
-      box.innerHTML = topItems.map(it =>
-        `<div class="sensor-item"><span class="sensor-name" title="${it.k}">${it.k}</span><b class="sensor-val" data-sensor-val="${it.k}">${it.deg}</b></div>`
-      ).join('') || '<span>未找到匹配的传感器</span>';
+      box.innerHTML = topItems.map(it => {
+        const ek = escAttr(it.k);
+        return `<div class="sensor-item"><span class="sensor-name" title="${ek}">${ek}</span><b class="sensor-val" data-sensor-val="${ek}">${escAttr(it.deg)}</b></div>`;
+      }).join('') || '<span>未找到匹配的传感器</span>';
     } else {
+      const valEls = box.querySelectorAll('[data-sensor-val]');
+      const elMap = {};
+      valEls.forEach(el => { elMap[el.getAttribute('data-sensor-val')] = el; });
       topItems.forEach(it => {
-        const el = box.querySelector(`[data-sensor-val="${it.k}"]`);
+        const el = elMap[it.k];
         if (el && el.textContent !== it.deg) el.textContent = it.deg;
       });
     }
@@ -1914,23 +1921,32 @@ async function loadBackups() {
     box.innerHTML = '暂无备份记录';
     return;
   }
+  const escH = s => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const lines = r.txt.trim().split('\n').filter(Boolean);
   box.innerHTML = lines.map(l => {
     const [name, size, time, tags] = l.split('|');
-    const tagBadge = tags ? `<span class="badge-tonal" style="font-size:10px;padding:1px 6px;margin-left:4px">${tags}</span>` : '';
+    const en = escH(name);
+    const tagBadge = tags ? `<span class="badge-tonal" style="font-size:10px;padding:1px 6px;margin-left:4px">${escH(tags)}</span>` : '';
     return `
       <div class="ctrl-row">
         <div style="min-width:0">
-          <div style="font-weight:600;color:var(--md-on-surface);display:flex;align-items:center;flex-wrap:wrap">${name}${tagBadge}</div>
-          <div style="font-size:11px;color:var(--md-on-surface-variant)">${time} · ${size} B</div>
+          <div style="font-weight:600;color:var(--md-on-surface);display:flex;align-items:center;flex-wrap:wrap">${en}${tagBadge}</div>
+          <div style="font-size:11px;color:var(--md-on-surface-variant)">${escH(time)} · ${escH(size)} B</div>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0">
-          <button class="sm" onclick="restoreBackup('${name}')">恢复</button>
-          <button class="sm error-tonal" onclick="deleteBackup('${name}')">删除</button>
+          <button class="sm" data-bact="restore" data-bname="${en}">恢复</button>
+          <button class="sm error-tonal" data-bact="delete" data-bname="${en}">删除</button>
         </div>
       </div>
     `;
   }).join('');
+  box.querySelectorAll('button[data-bact]').forEach(btn => {
+    btn.onclick = () => {
+      const n = btn.getAttribute('data-bname') || '';
+      if (btn.getAttribute('data-bact') === 'restore') restoreBackup(n);
+      else deleteBackup(n);
+    };
+  });
 }
 
 async function restoreBackup(name) {

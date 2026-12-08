@@ -2168,6 +2168,7 @@ html[data-theme="dark"] .mode-slider {
 .snackbar {
   left: 50% !important;
   right: auto !important;
+  bottom: calc(90px + var(--safe-bottom)) !important;
   transform: translate(-50%, 14px);
   max-width: min(calc(100% - 32px), 420px);
   width: max-content;

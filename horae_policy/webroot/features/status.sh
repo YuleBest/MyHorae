@@ -5,9 +5,13 @@
 num_or() {
     case "$1" in
         ""|*[!0-9-]*) echo "$2" ;;
-        -|*-?*-*) echo "$2" ;;
+        -|?*-*) echo "$2" ;;
         *) echo "$1" ;;
     esac
+}
+
+json_esc() {
+    printf '%s' "$1" | tr '\r\n' '  ' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 resolve_vot_active_src() {
@@ -365,8 +369,23 @@ EOF
     fi
     NEGO_PWR=$(num_or "$NEGO_PWR" 0)
 
+    PID=$(json_esc "$PID")
+    USB_TYPE=$(json_esc "$USB_TYPE")
+    USB_SUB=$(json_esc "$USB_SUB")
+    VOOC_EFF=$(json_esc "${VOOC_EFF:-0}")
+    WIRED_EFF=$(json_esc "${WIRED_EFF:-0}")
+    MTK_PID=$(json_esc "$MTK_PID")
+    CD_EFF=$(json_esc "$CD_EFF")
+    CHG_VNAME=$(json_esc "$CHG_VNAME")
+    CHG_VEFF=$(json_esc "$CHG_VEFF")
+    VP_VOTES=$(json_esc "$VP_VOTES")
+    VOT_ACTIVE_SRC=$(json_esc "$VOT_ACTIVE_SRC")
+    VOT_ITEMS=$(json_esc "$VOT_ITEMS")
+    SV_STEPS=$(json_esc "$SV_STEPS")
+    SV_KO_TAG=$(json_esc "$SV_KO_TAG")
+
     printf '{"pid":"%s","injected":%s,"temp":%s,"shell_temp":%s,"vbat":%s,"soc":%s,"chip_soc":%s,"cycle_count":%s,"curr":%s,"vbus":%s,"ibus":%s,"nego_pwr":%s,"cool_down":%s,"fast_type":%s,"usb_online":%s,"usb_type":"%s","usb_sub":"%s","vooc_eff":"%s","wired_eff":"%s","has_default":%s,"has_hyper":%s,"mtk_supported":%s,"mtk_pid":"%s","mtk_injected":%s,"mtk_chg_disabled":%s,"ap_ntc":%s,"mtk_cooler_state":%s,"votable_supported":%s,"votable_writable":%s,"cd_force_active":%s,"cd_force_val":%s,"cd_eff":"%s","chg_vname":"%s","chg_force_active":%s,"chg_force_val":%s,"chg_eff":"%s","vooc_ing":%s,"pps_ing":%s,"vp_votes":"%s","vot_src":"%s","vot_items":"%s","sv_ko":%s,"sv_loaded":%s,"sv_en":%s,"sv_ready":%s,"sv_min":%s,"sv_max":%s,"sv_smax":%s,"sv_idx":%s,"sv_temp":%s,"sv_out":%s,"sv_steps":"%s","sv_hold":%s,"sv_hyst":%s,"sv_slope":%s,"sv_safe":%s,"sv_btemp":%s,"sv_cool":%s,"sv_soc":%s,"sv_ap":%s,"sv_led":%s,"sv_smart":%s,"sv_full":%s,"sv_mode":%s,"sv_target_t":%s,"sv_pid_prof":%s,"sv_proto":%s,"sv_slope_now":%s,"sv_pwr_mw":%s,"sv_ext_heat":%s,"sv_limit_reason":%s,"sv_ieq_ma":%s,"sv_vp_ok":%s,"sv_ko_tag":"%s"}\n' \
-        "$PID" "$INJECTED" "$TEMP" "$SHELL_TEMP" "$VBAT" "$SOC" "$CHIP_SOC" "$CYCLE_CNT" "$CURR" "$USB_VBUS" "$IBUS" "$NEGO_PWR" "$COOL" "$FAST" "$USB_ONLINE" "$USB_TYPE" "$USB_SUB" "${VOOC_EFF:-0}" "${WIRED_EFF:-0}" "$HAS_DEFAULT" "$HAS_HYPER" \
+        "$PID" "$INJECTED" "$TEMP" "$SHELL_TEMP" "$VBAT" "$SOC" "$CHIP_SOC" "$CYCLE_CNT" "$CURR" "$USB_VBUS" "$IBUS" "$NEGO_PWR" "$COOL" "$FAST" "$USB_ONLINE" "$USB_TYPE" "$USB_SUB" "$VOOC_EFF" "$WIRED_EFF" "$HAS_DEFAULT" "$HAS_HYPER" \
         "$MTK_SUP" "$MTK_PID" "$MTK_INJ" "$MTK_DIS" "$AP_NTC" "$MTK_COOL_STATE" \
         "$VOT_SUP" "$VOT_WR" "$CD_ACT" "$CD_VAL" "$CD_EFF" "$CHG_VNAME" "$CHG_VACT" "$CHG_VVAL" "$CHG_VEFF" \
         "$VOOC_ING" "$PPS_ING" "$VP_VOTES" "$VOT_ACTIVE_SRC" "$VOT_ITEMS" \

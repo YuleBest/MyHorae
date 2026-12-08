@@ -1123,15 +1123,17 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	u64 ap_ts, dwell_ns, warm_dwell_ns;
 	bool cold_zone, ap_guard = false;
 
-	hw_cap_ma = clamp(hw_cap_100, 8, 120) * 100;
+	hw_cap_ma = clamp(hw_cap_100, 5, 120) * 100;
 	if (fas_out_ma <= 0) {
 		int init_100 = (cur_max_100 >= 25 && cur_max_100 <= hw_cap_100) ?
 			       cur_max_100 : hw_cap_100;
+		int ieq_lo = min(2200, hw_cap_ma);
+
 		fas_out_ma = init_100 * 100;
-		fas_ieq_ma = clamp((hw_cap_ma * 65) / 100, 2200, hw_cap_ma);
+		fas_ieq_ma = clamp((hw_cap_ma * 65) / 100, ieq_lo, hw_cap_ma);
 		fas_last_tick_ns = now_ns;
 		fas_last_step_ns = now_ns;
-		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
+		return clamp((fas_out_ma + 50) / 100, min(8, hw_cap_100), hw_cap_100);
 	}
 
 	/* 固定 2s 主 tick */
@@ -1139,7 +1141,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	    (now_ns - fas_last_tick_ns) < 2000000000ULL) {
 		if (fas_out_ma > hw_cap_ma)
 			fas_out_ma = hw_cap_ma;
-		return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
+		return clamp((fas_out_ma + 50) / 100, min(8, hw_cap_100), hw_cap_100);
 	}
 	fas_last_tick_ns = now_ns;
 
@@ -1302,7 +1304,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	if (vbat >= VOOCPHY_CV_GUARD_MV && fas_limit_reason == LIMIT_NONE)
 		fas_limit_reason = LIMIT_OEM_CV;
 
-	return clamp((fas_out_ma + 50) / 100, 8, hw_cap_100);
+	return clamp((fas_out_ma + 50) / 100, min(8, hw_cap_100), hw_cap_100);
 }
 
 static struct delayed_work psy_poll_dw;
@@ -2242,8 +2244,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 	if (!rd_u32_checked(chip + (unsigned long)g_voocphy.off_temp, &temp_curr) ||
 	    temp_curr == 0 || temp_curr > 150) {
-		if (atomic_read(&g_vp_canary) == 0) {
-			atomic_set(&g_vp_canary, -1);
+		if (atomic_xchg(&g_vp_canary, -1) != -1) {
 			WRITE_ONCE(voocphy_kp_ok, false);
 			pr_err("svooc_tune: voocphy canary tripped on temp_curr=%u, disabled!\n", temp_curr);
 		}
@@ -2251,8 +2252,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	}
 	if (!rd_u32_checked(chip + (unsigned long)g_voocphy.off_spec, &spec_curr) ||
 	    spec_curr > 150) {
-		if (atomic_read(&g_vp_canary) == 0) {
-			atomic_set(&g_vp_canary, -1);
+		if (atomic_xchg(&g_vp_canary, -1) != -1) {
 			WRITE_ONCE(voocphy_kp_ok, false);
 			pr_err("svooc_tune: voocphy canary tripped on spec_curr=%u, disabled!\n", spec_curr);
 		}
@@ -2262,7 +2262,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	if (atomic_read(&g_vp_canary) == 0) {
 		u32 c_max = 0, c_ap = 0, c_full = 0;
 		bool c_ok = rd_u32_checked(chip + (unsigned long)g_voocphy.off_max, &c_max) &&
-			    c_max <= 150 &&
+			    c_max > 0 && c_max <= 150 &&
 			    rd_u32_checked(chip + (unsigned long)g_voocphy.off_ap, &c_ap) &&
 			    c_ap <= 150;
 
@@ -2270,13 +2270,15 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 			c_ok = rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &c_full) &&
 			       c_full <= 150;
 		if (!c_ok) {
-			atomic_set(&g_vp_canary, -1);
-			WRITE_ONCE(voocphy_kp_ok, false);
-			pr_err("svooc_tune: voocphy canary tripped (max=%u ap=%u full=%u), disabled!\n",
-			       c_max, c_ap, c_full);
+			if (atomic_xchg(&g_vp_canary, -1) != -1) {
+				WRITE_ONCE(voocphy_kp_ok, false);
+				pr_err("svooc_tune: voocphy canary tripped (max=%u ap=%u full=%u), disabled!\n",
+				       c_max, c_ap, c_full);
+			}
 			return 0;
 		}
-		atomic_set(&g_vp_canary, 1);
+		if (atomic_cmpxchg(&g_vp_canary, 0, 1) < 0)
+			return 0;
 	}
 	if (!rd_u32_checked(chip + (unsigned long)g_voocphy.off_max, &cur_max) ||
 	    cur_max > 150)
