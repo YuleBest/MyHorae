@@ -37,7 +37,7 @@
 #define CGCL_MAX_ROWS 16
 #define MAX_CFG_STEPS 8
 #define MAX_CURVE_PTS 24
-#define VOOCPHY_CV_GUARD_MV 4320
+/* CV 保护阈值改为相对本机满压动态计算 (get_vfull_mv() - 180) */
 
 static inline bool kaddr_valid(unsigned long p)
 {
@@ -995,6 +995,7 @@ static atomic_t g_fault_mask = ATOMIC_INIT(0);
 #define FAULT_STOP_SOC        BIT(5)
 static atomic64_t g_btemp_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_ibat_ma = ATOMIC_INIT(0);
+static atomic_t g_cached_ibus_ma = ATOMIC_INIT(0);
 static atomic_t g_cached_pwr_mw = ATOMIC_INIT(0);
 static atomic_t g_is_dual_cell = ATOMIC_INIT(0);
 static atomic_t g_cached_charging = ATOMIC_INIT(0);
@@ -1319,7 +1320,12 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	}
 	fas_slope = dom_slope;
 
-	/* 若温度持续超目标 +1.5°C 以上，允许下探至 800mA 全权控温；常规区保底不低于原厂可用功率 */
+	/* 兼容 33W/45W 小功率机型：常规区保底不超过硬件上限的 35%（最低 800mA）；超目标 +1.5°C 允许直接下探至 800mA */
+	{
+		int cap_floor = max_t(int, 800, ((hw_cap_ma * 35) / 10000) * 100);
+		if (floor_ma > cap_floor)
+			floor_ma = cap_floor;
+	}
 	if (dom_temp >= dom_tgt + 15)
 		floor_ma = 800;
 	if (floor_ma > hw_cap_ma)
@@ -1328,7 +1334,9 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	/* 5. 三门控 fas_ieq_ma 稳态平衡电流学习（目标温区 + 18s 热惯性冷却 + 2:1/1:1 口径有效负载门控） */
 	vbat = atomic_read(&g_cached_vbat);
 	ibat_ma = atomic_read(&g_cached_ibat_ma);
-	ibus_est = atomic_read(&g_is_dual_cell) ? ibat_ma : (ibat_ma / 2);
+	ibus_est = atomic_read(&g_cached_ibus_ma);
+	if (ibus_est < 100)
+		ibus_est = atomic_read(&g_is_dual_cell) ? ibat_ma : (ibat_ma / 2);
 	if (dom_temp >= dom_tgt - 15 && dom_temp <= dom_tgt + 10 &&
 	    now_ns >= fas_ieq_freeze_until_ns &&
 	    vbat < (get_vfull_mv() - 150) &&
@@ -1411,7 +1419,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		fas_out_ma = floor_ma;
 	}
 
-	if (vbat >= VOOCPHY_CV_GUARD_MV && fas_limit_reason == LIMIT_NONE)
+	if (vbat >= (get_vfull_mv() - 180) && fas_limit_reason == LIMIT_NONE)
 		fas_limit_reason = LIMIT_OEM_CV;
 
 	fas_last_delta = delta;
@@ -1478,7 +1486,7 @@ static void psy_poll_fn(struct work_struct *work)
 	union power_supply_propval val;
 	bool got_soc = false, got_temp = false, got_vbat = false, got_status = false;
 	bool charging = false, hard_fault = false;
-	int cur_vbat = 4500, cur_ibat = 0, cur_btemp = 480, cur_soc = 100;
+	int cur_vbat = 4500, cur_ibat = 0, cur_ibus = 0, cur_btemp = 480, cur_soc = 100;
 	u64 now_ns = ktime_get_boottime_ns();
 	unsigned long flags;
 
@@ -1556,18 +1564,39 @@ static void psy_poll_fn(struct work_struct *work)
 		atomic_set(&g_vbat_valid, 1);
 	}
 
-	/* 仅在无法读取 battery/status 时回退检查 usb/online；若明确为 NOT_CHARGING/FULL（旁路充电或满电停充）绝不误判为充电中 */
-	if (!got_status && !charging) {
-		psy = power_supply_get_by_name("usb");
-		if (psy) {
-			if (power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val) == 0 &&
-			    val.intval > 0)
-				charging = true;
-			power_supply_put(psy);
+	/* 读取 usb 节点：必要时回退检查 usb/online，同时采集真实母线电流 ibus 或通过 VBUS 反算（兼容 4:1/2:1/1:1/Buck） */
+	psy = power_supply_get_by_name("usb");
+	if (psy) {
+		if (!got_status && !charging &&
+		    power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val) == 0 &&
+		    val.intval > 0)
+			charging = true;
+		if (charging) {
+			if (power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_NOW, &val) == 0) {
+				int ma = val.intval;
+				if (ma < 0)
+					ma = -ma;
+				if (ma > 50000)
+					ma /= 1000;
+				if (ma >= 100 && ma <= 15000)
+					cur_ibus = ma;
+			}
+			if (cur_ibus == 0 && got_vbat && cur_ibat > 0 &&
+			    power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val) == 0) {
+				int vbus_mv = val.intval > 100000 ? (val.intval / 1000) : val.intval;
+				if (vbus_mv >= 4000 && vbus_mv <= 25000) {
+					int pack_mv = atomic_read(&g_is_dual_cell) ? (cur_vbat * 2) : cur_vbat;
+					int est = (int)div_s64((s64)pack_mv * (s64)cur_ibat, (s64)vbus_mv);
+					if (est >= 100 && est <= 15000)
+						cur_ibus = est;
+				}
+			}
 		}
+		power_supply_put(psy);
 	}
 
 	atomic_set(&g_cached_ibat_ma, charging ? cur_ibat : 0);
+	atomic_set(&g_cached_ibus_ma, charging ? cur_ibus : 0);
 	atomic_set(&g_cached_pwr_mw, (charging && got_vbat) ? ((cur_vbat * cur_ibat) / 1000) : 0);
 	atomic_set(&g_cached_charging, charging ? 1 : 0);
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
@@ -1685,6 +1714,7 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		atomic_set(&g_safe_bypass, 1);
 		atomic_set(&g_cached_vbat, 4500);
 		atomic_set(&g_cached_ibat_ma, 0);
+		atomic_set(&g_cached_ibus_ma, 0);
 		atomic_set(&g_cached_pwr_mw, 0);
 		atomic_set(&g_vbat_valid, 0);
 		atomic_set(&g_puc_proto, PUC_PROTO_NONE);
@@ -2537,7 +2567,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 			u64 vbat_ts = (u64)atomic64_read(&g_vbat_ts_ns);
 
 			if (now_ns >= vbat_ts && (now_ns - vbat_ts) < 10ULL * 1000000000ULL &&
-			    vbat > 2500 && vbat < VOOCPHY_CV_GUARD_MV)
+			    vbat > 2500 && vbat < (get_vfull_mv() - 180))
 				cc_safe = true;
 		}
 		hw_cap_100 = (int)temp_curr;
@@ -2679,6 +2709,7 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	{
 		const char *tz_type;
 		int prio = 0, cur_prio;
+		bool allow_spoof = false;
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
 		tz_type = thermal_zone_device_type(ctx->tz);
@@ -2687,25 +2718,38 @@ static int tz_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 #endif
 		if (!tz_type)
 			return 0;
-		if (strcmp(tz_type, "ap_ntc") == 0)
-			prio = 3;
-		else if (strcmp(tz_type, "sys-therm-0") == 0)
-			prio = 2;
-		else if (strcmp(tz_type, "pm7550ba_tz") == 0)
-			prio = 1;
-		else
+		/* 跨平台 AP/主板温区白名单：仅板温/PMIC 温区允许封顶伪造，CPU/SoC 结温温区仅只读采样绝不伪造 */
+		if (strcmp(tz_type, "ap_ntc") == 0) {
+			prio = 5; allow_spoof = true;
+		} else if (strcmp(tz_type, "sys-therm-0") == 0 ||
+			   strcmp(tz_type, "quiet-therm") == 0 ||
+			   strcmp(tz_type, "xo-therm") == 0 ||
+			   strcmp(tz_type, "board_temp") == 0) {
+			prio = 4; allow_spoof = true;
+		} else if (strcmp(tz_type, "pm7550ba_tz") == 0 ||
+			   strcmp(tz_type, "pm8550b_tz") == 0 ||
+			   strcmp(tz_type, "pm8550_tz") == 0 ||
+			   strcmp(tz_type, "pmk8550_tz") == 0) {
+			prio = 3; allow_spoof = true;
+		} else if (strcmp(tz_type, "soc_max") == 0 ||
+			   strcmp(tz_type, "mtktscpu") == 0) {
+			prio = 2; allow_spoof = false;
+		} else {
 			return 0;
+		}
 
 		/* 始终先记录未篡改的真实 AP 温度；按优先级锁定单一温区防止多传感器并存时乒乓串扰 */
 		t = READ_ONCE(*ctx->temp);
 		cur_prio = atomic_read(&g_ap_tz_prio);
 		if (t > 10000 && t <= 105000 && prio >= cur_prio) {
 			if (prio > cur_prio && atomic_cmpxchg(&g_ap_tz_prio, cur_prio, prio) == cur_prio)
-				pr_info("svooc_tune: locked AP thermal zone '%s' (prio=%d, t=%d)\n",
-					tz_type, prio, t / 100);
+				pr_info("svooc_tune: locked AP thermal zone '%s' (prio=%d, spoof=%d, t=%d)\n",
+					tz_type, prio, allow_spoof ? 1 : 0, t / 100);
 			atomic_set(&g_cached_ap_temp, t / 100);
 			atomic64_set(&g_ap_ts_ns, (s64)ktime_get_boottime_ns());
 		}
+		if (!allow_spoof)
+			return 0;
 	}
 
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
@@ -2993,19 +3037,25 @@ static int shell_temp_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	if (t > 0 && t <= 750 && temp_cooldown_active(t, btemp))
 		return 0;
 
-	/* oplus_chglib_get_shell_temp 返回 0.1°C（如 433 = 43.3°C）；异常值/低温直接放行 */
-	if (t <= 380 || t > 800)
-		return 0;
+	/* 动态假壳温锚点：不超过 38.0°C 且低于用户 target_temp 2.0°C（下限 33.0°C），适配低温目标与保守原厂温控 */
+	{
+		int spoof_t = min_t(int, 380, READ_ONCE(g_active_cfg.target_temp) - 20);
 
-	atomic_inc(&stat_calls);
+		if (spoof_t < 330)
+			spoof_t = 330;
+		if (t <= spoof_t || t > 800)
+			return 0;
 
-	soc = atomic_read(&g_cached_soc);
-	stop_s = READ_ONCE(g_active_cfg.stop_soc);
+		atomic_inc(&stat_calls);
 
-	if (stop_s < 100 && (soc >= stop_s || (READ_ONCE(sm_soc_latched) && soc > stop_s - 3)))
-		return 0;
+		soc = atomic_read(&g_cached_soc);
+		stop_s = READ_ONCE(g_active_cfg.stop_soc);
 
-	regs->regs[0] = 380;
+		if (stop_s < 100 && (soc >= stop_s || (READ_ONCE(sm_soc_latched) && soc > stop_s - 3)))
+			return 0;
+
+		regs->regs[0] = (unsigned long)spoof_t;
+	}
 	atomic_inc(&stat_overrides);
 	return 0;
 }
