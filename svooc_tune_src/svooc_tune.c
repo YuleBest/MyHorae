@@ -1045,6 +1045,7 @@ static u64 fas_last_dbg_ns;        /* debug_log 限速时间戳（每 6s 最多�
 static int fas_last_delta;         /* 最近一次 FAS 步进量 (mA) */
 static int fas_last_hw_cap_ma;     /* 最近一次硬件上限 (mA) */
 static int fas_out_ma;             /* 当前输出电流 (mA, 800..12000) */
+static int fas_pre_dip_ma;         /* 记录因 hw_cap 瞬时回落被压低前的温控目标，用于低温区快速恢复 */
 static int fas_ieq_ma;             /* 三门控辨识的稳态热平衡电流 (mA) */
 static int fas_slope;              /* 当前主导温升斜率 (0.1°C/min) */
 static int fas_ext_heat;           /* enum ext_heat_t: 0/1/2 */
@@ -1146,6 +1147,7 @@ static void fas_reset_locked(void)
 	fas_ieq_freeze_until_ns = 0;
 	fas_last_ieq_ns = 0;
 	fas_out_ma = 0;
+	fas_pre_dip_ma = 0;
 	fas_ieq_ma = 0;
 	fas_slope = 0;
 	fas_ext_heat = EXT_HEAT_NONE;
@@ -1223,8 +1225,11 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	/* 固定 2s 主 tick */
 	if (fas_last_tick_ns != 0 && now_ns >= fas_last_tick_ns &&
 	    (now_ns - fas_last_tick_ns) < 2000000000ULL) {
-		if (fas_out_ma > hw_cap_ma)
+		if (fas_out_ma > hw_cap_ma) {
+			if (fas_out_ma > fas_pre_dip_ma)
+				fas_pre_dip_ma = fas_out_ma;
 			fas_out_ma = hw_cap_ma;
+		}
 		return clamp((fas_out_ma + 50) / 100, min(8, hw_cap_100), hw_cap_100);
 	}
 	fas_last_tick_ns = now_ns;
@@ -1375,28 +1380,46 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		}
 	}
 
-	/* 7. 中温软着陆锚定（仅使用 60s 内新鲜学习到的 fas_ieq_ma，防陈旧低值拖慢恢复爬坡） */
-	if (!cold_zone && delta > 0 && fas_ieq_ma >= 800 &&
+	/* 7. 中温软着陆锚定（仅在距目标 1.0°C 内且温升 >= 0.7°C/min 时启用，避免 42°C 附近过早锁死爬坡） */
+	if (!cold_zone && dom_temp >= dom_tgt - 10 && delta > 0 && fas_ieq_ma >= 800 &&
 	    fas_last_ieq_ns != 0 && now_ns >= fas_last_ieq_ns &&
 	    (now_ns - fas_last_ieq_ns) < 60000000000ULL &&
-	    fas_out_ma >= fas_ieq_ma + 400 && dom_slope >= 4) {
+	    fas_out_ma >= fas_ieq_ma + 600 && dom_slope >= 7) {
 		delta = 0;
 	}
 
-	/* 8. 升流驻留防抖（min_dwell）：降流立即执行并刷新 18s 冻结；升流在稳态区驻留 4~6s */
+	/* 8. hw_cap 瞬时回落后在低温区快速追平 + 升流驻留防抖（min_dwell） */
 	if (delta < 0) {
+		fas_pre_dip_ma = 0; /* 温控主动降流时清除回落记忆 */
 		fas_out_ma = clamp(fas_out_ma + delta, floor_ma, hw_cap_ma);
 		fas_last_step_ns = now_ns;
 		if (delta <= -200)
 			fas_ieq_freeze_until_ns = now_ns + 18000000000ULL;
-	} else if (delta > 0) {
-		dwell_ns = cold_zone ? 2000000000ULL : warm_dwell_ns;
-		if (fas_last_step_ns == 0 || now_ns - fas_last_step_ns >= dwell_ns) {
-			fas_out_ma = clamp(fas_out_ma + delta, floor_ma, hw_cap_ma);
-			fas_last_step_ns = now_ns;
+	} else {
+		if (fas_out_ma > hw_cap_ma) {
+			if (fas_out_ma > fas_pre_dip_ma)
+				fas_pre_dip_ma = fas_out_ma;
+			fas_out_ma = hw_cap_ma;
+		} else if (cold_zone && fas_ext_heat == EXT_HEAT_NONE && !ap_guard && hw_cap_ma > fas_out_ma) {
+			int soft_floor = ((hw_cap_ma * 65) / 10000) * 100;
+			int target_fast = max_t(int, fas_pre_dip_ma, soft_floor);
+
+			if (target_fast > fas_out_ma) {
+				fas_out_ma = min_t(int, hw_cap_ma, target_fast);
+				fas_last_step_ns = now_ns;
+			}
+			if (fas_out_ma >= fas_pre_dip_ma)
+				fas_pre_dip_ma = 0;
 		}
-	} else if (fas_out_ma < floor_ma) {
-		fas_out_ma = floor_ma;
+		if (delta > 0) {
+			dwell_ns = cold_zone ? 2000000000ULL : warm_dwell_ns;
+			if (fas_last_step_ns == 0 || now_ns - fas_last_step_ns >= dwell_ns) {
+				fas_out_ma = clamp(fas_out_ma + delta, floor_ma, hw_cap_ma);
+				fas_last_step_ns = now_ns;
+			}
+		} else if (fas_out_ma < floor_ma) {
+			fas_out_ma = floor_ma;
+		}
 	}
 
 	if (cur_max_100 > 0 && cur_max_100 == hw_cap_100 && fas_out_ma >= hw_cap_ma &&
