@@ -2220,7 +2220,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	unsigned long flags;
 	u64 now_ns;
 	int soc, btemp, vbat, raw_stemp, stemp, target_100, hw_cap_100;
-	u32 temp_curr = 0, spec_curr = 0, cur_max = 0, ap_curr = 0, full_lim = 0;
+	u32 temp_curr = 0, spec_curr = 0, cur_max = 0, full_lim = 0;
 
 	if (!READ_ONCE(enable) || !atomic_read(&g_psy_valid) ||
 	    !atomic_read(&g_cached_charging) || atomic_read(&g_safe_bypass))
@@ -2285,76 +2285,88 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 
 	/*
-	 * 严守原厂电压阶梯曲线 cur_max (fastchg_curv2)：
-	 * 温控限流作用于 ap_curr/VOOC_CURR，而 max_curr 承载实时电芯电压阶梯降流（如 vbatt>4540mV 时 73->30）。
-	 * 绝不能把 max_curr 抬高超过原厂电压阶梯，否则 vbatt 会冲破 4550mV 触发 CHG_FULL_VOTER 直接断充归 0W！
+	 * 恒流段 vs 恒压段分级护栏：
+	 * - 低中压恒流段（vbat 有效、采样 <10s 且 < 4.32V）：FAS 模式下 DTBO 电压阶梯 cur_max 仅作起步参考，
+	 *   上限以真实硬件规格 min(temp_curr, spec_curr) 为准，避免旧电池/瞬时压降把功率提前锁死在 2.5A；
+	 * - 高压恒压段（vbat >= 4.32V 或采样过期）：严格将 cur_max 纳入 hw_cap_100 且绝不抬高 off_max，
+	 *   防止 vbatt 冲破 4.55V 触发 CHG_FULL_VOTER 直接断充归 0W。
 	 */
-	hw_cap_100 = (int)temp_curr;
-	if (spec_curr > 0 && (int)spec_curr < hw_cap_100)
-		hw_cap_100 = (int)spec_curr;
-	if (cur_max > 0 && cur_max <= 150 && (int)cur_max < hw_cap_100)
-		hw_cap_100 = (int)cur_max;
-	hw_cap_100 = clamp(hw_cap_100, 5, 120);
+	{
+		bool cc_safe = false;
 
-	tune_lock(&flags);
-	if (g_active_cfg.stop_soc < 100) {
-		if (soc >= g_active_cfg.stop_soc) {
-			WRITE_ONCE(sm_soc_latched, true);
+		if (atomic_read(&g_vbat_valid)) {
+			u64 vbat_ts = (u64)atomic64_read(&g_vbat_ts_ns);
+
+			if (now_ns >= vbat_ts && (now_ns - vbat_ts) < 10ULL * 1000000000ULL &&
+			    vbat > 2500 && vbat < VOOCPHY_CV_GUARD_MV)
+				cc_safe = true;
+		}
+		hw_cap_100 = (int)temp_curr;
+		if (spec_curr > 0 && (int)spec_curr < hw_cap_100)
+			hw_cap_100 = (int)spec_curr;
+		if ((!cc_safe || READ_ONCE(g_active_cfg.ctrl_mode) != 1) &&
+		    cur_max > 0 && cur_max <= 150 && (int)cur_max < hw_cap_100)
+			hw_cap_100 = (int)cur_max;
+		if (hw_cap_100 < 5)
+			return 0;
+		if (hw_cap_100 > 120)
+			hw_cap_100 = 120;
+
+		tune_lock(&flags);
+		if (g_active_cfg.stop_soc < 100) {
+			if (soc >= g_active_cfg.stop_soc) {
+				WRITE_ONCE(sm_soc_latched, true);
+				vp_cur_idx = -1;
+				sm_cur_idx = -1;
+				fas_reset_locked();
+				tune_unlock(flags);
+				return 0;
+			}
+			if (sm_soc_latched && soc > g_active_cfg.stop_soc - 3) {
+				vp_cur_idx = -1;
+				sm_cur_idx = -1;
+				fas_reset_locked();
+				tune_unlock(flags);
+				return 0;
+			}
+			WRITE_ONCE(sm_soc_latched, false);
+		}
+
+		sm_last_temp = stemp;
+		sm_last_temp_ts_ns = now_ns;
+
+		if (stemp < -400 || stemp > 750 ||
+		    temp_cooldown_active(stemp, btemp)) {
 			vp_cur_idx = -1;
 			sm_cur_idx = -1;
 			fas_reset_locked();
 			tune_unlock(flags);
 			return 0;
 		}
-		if (sm_soc_latched && soc > g_active_cfg.stop_soc - 3) {
-			vp_cur_idx = -1;
-			sm_cur_idx = -1;
-			fas_reset_locked();
-			tune_unlock(flags);
-			return 0;
+
+		if (g_active_cfg.ctrl_mode == 1) {
+			target_100 = fas_step_locked(now_ns, raw_stemp, btemp, (int)cur_max, hw_cap_100);
+			vp_cur_idx = fas_ext_heat ? -2 : 0;
+		} else {
+			/* ctrl_mode == 0: 探进模式（功率优先），低温首档直接跑满硬件/电压上限，升温逐档回落并斜率探进 */
+			int lvl = probe_eval_level_locked(now_ns, stemp);
+			int min_100 = min(hw_cap_100, clamp(hw_cap_100 / 3, 15, 25));
+
+			target_100 = probe_map_range(lvl, min_100, hw_cap_100);
+			vp_cur_idx = sm_cur_idx;
 		}
-		WRITE_ONCE(sm_soc_latched, false);
-	}
-
-	sm_last_temp = stemp;
-	sm_last_temp_ts_ns = now_ns;
-
-	if (stemp < -400 || stemp > 750 ||
-	    temp_cooldown_active(stemp, btemp)) {
-		vp_cur_idx = -1;
-		sm_cur_idx = -1;
-		fas_reset_locked();
+		sm_last_out = target_100;
 		tune_unlock(flags);
-		return 0;
-	}
 
-	if (g_active_cfg.ctrl_mode == 1) {
-		target_100 = fas_step_locked(now_ns, raw_stemp, btemp, (int)cur_max, hw_cap_100);
-		vp_cur_idx = fas_ext_heat ? -2 : 0;
-	} else {
-		/* ctrl_mode == 0: 探进模式（功率优先），低温首档直接跑满硬件/电压上限，升温逐档回落并斜率探进 */
-		int lvl = probe_eval_level_locked(now_ns, stemp);
-		int min_100 = min(hw_cap_100, clamp(hw_cap_100 / 3, 15, 25));
+		atomic_inc(&stat_calls);
 
-		target_100 = probe_map_range(lvl, min_100, hw_cap_100);
-		vp_cur_idx = sm_cur_idx;
-	}
-	sm_last_out = target_100;
-	tune_unlock(flags);
-
-	atomic_inc(&stat_calls);
-
-	WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_max), (u32)target_100);
-	if (rd_u32_checked(chip + (unsigned long)g_voocphy.off_ap, &ap_curr) &&
-	    ap_curr < (u32)target_100)
+		/* 控流目标统一写入 off_ap（永不向下覆写 off_max 防止自锁）；恒流安全段下 FAS 仅在 cur_max 偏低时按需向上放行 */
 		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
+		if (cc_safe && READ_ONCE(g_active_cfg.ctrl_mode) == 1 && cur_max < (u32)target_100)
+			WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_max), (u32)target_100);
 
-	/* 条件放宽 full_limit：仅限新鲜有效且非恒压段（vbat < 4.38V），过期或恒压段 100% 放行原厂 */
-	if (g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) && atomic_read(&g_vbat_valid)) {
-		u64 vbat_ts = (u64)atomic64_read(&g_vbat_ts_ns);
-
-		if (now_ns >= vbat_ts && (now_ns - vbat_ts) < 10ULL * 1000000000ULL &&
-		    vbat > 2500 && vbat < VOOCPHY_CV_GUARD_MV &&
+		/* 条件放宽 full_limit：仅限新鲜有效且非恒压段（vbat < 4.32V），过期或恒压段 100% 放行原厂 */
+		if (cc_safe && g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) &&
 		    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
 		    full_lim > 0 && full_lim < (u32)target_100) {
 			WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_full), (u32)target_100);

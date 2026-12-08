@@ -86,7 +86,8 @@ static bool load_elf(const char *path, struct elf_ctx *e)
 		return false;
 	}
 	if (e->eh->e_shoff == 0 || e->eh->e_shentsize != sizeof(Elf64_Shdr) ||
-	    e->eh->e_shoff + (size_t)e->eh->e_shnum * sizeof(Elf64_Shdr) > e->sz) {
+	    e->eh->e_shoff > e->sz ||
+	    (size_t)e->eh->e_shnum > (e->sz - e->eh->e_shoff) / sizeof(Elf64_Shdr)) {
 		free(e->buf);
 		return false;
 	}
