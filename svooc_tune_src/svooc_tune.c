@@ -1162,7 +1162,8 @@ static int calc_chan_delta_ma(int real_temp, int slope_min, int target_temp,
 		return drop;
 	} else {
 		int rise = (err * kp_up) / 10;
-		int max_rise = cold_zone ? 500 : max_rise_warm;
+		/* 小碎步升功率：冷启动区单步上限由 500mA 收紧至 200mA，防止大跨步直接顶穿电压保护 */
+		int max_rise = cold_zone ? 200 : max_rise_warm;
 
 		if (rise < 100)
 			return 0;
@@ -1194,6 +1195,10 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		int init_100 = (cur_max_100 >= 25 && cur_max_100 <= hw_cap_100) ?
 			       cur_max_100 : hw_cap_100;
 		int ieq_lo = min(2200, hw_cap_ma);
+
+		/* 软启动封顶 3.5A 母线，配合小碎步爬坡防止低温高内阻首拍冲顶触发 OVP 归零 */
+		if (init_100 > 35)
+			init_100 = 35;
 
 		fas_out_ma = init_100 * 100;
 		fas_ieq_ma = clamp((hw_cap_ma * 65) / 100, ieq_lo, hw_cap_ma);
@@ -1261,10 +1266,10 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		kp_dn = 180; kp_up = 100; max_drop = -300; max_rise_warm = 100;
 		floor_ma = 1200; warm_dwell_ns = 6000000000ULL;
 	} else if (prof == 2) {
-		kp_dn = 120; kp_up = 180; max_drop = -200; max_rise_warm = 300;
+		kp_dn = 120; kp_up = 160; max_drop = -200; max_rise_warm = 200;
 		floor_ma = 2200; warm_dwell_ns = 4000000000ULL;
 	} else {
-		kp_dn = 140; kp_up = 140; max_drop = -300; max_rise_warm = 200;
+		kp_dn = 140; kp_up = 130; max_drop = -300; max_rise_warm = 100;
 		floor_ma = 1800; warm_dwell_ns = 4000000000ULL;
 	}
 
@@ -1343,6 +1348,24 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		} else if (delta > 100) {
 			delta = 100;
 		}
+	}
+
+	/* 6.5 三级电压考察与及时刹车：临近高压进一步缩小碎步、提前锁升、超压主动回拉防 OVP 归零 */
+	if (vbat >= 4380) {
+		if (delta > -300)
+			delta = -300;
+		fas_limit_reason = LIMIT_OEM_CV;
+	} else if (vbat >= 4340) {
+		if (delta > -200)
+			delta = -200;
+		if (fas_limit_reason == LIMIT_NONE)
+			fas_limit_reason = LIMIT_OEM_CV;
+	} else if (vbat >= 4280 && delta > 0) {
+		delta = 0;
+		if (fas_limit_reason == LIMIT_NONE)
+			fas_limit_reason = LIMIT_OEM_CV;
+	} else if (vbat >= 4200 && delta > 100) {
+		delta = 100;
 	}
 
 	/* 7. 中温软着陆锚定（仅使用 60s 内新鲜学习到的 fas_ieq_ma，防陈旧低值拖慢恢复爬坡） */
@@ -2565,10 +2588,10 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 
 		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
 
-		/* 条件放宽 full_limit：仅限新鲜有效且非恒压段（vbat < 4.32V），过期或恒压段 100% 放行原厂 */
-		if (cc_safe && g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) &&
+		/* 仅解除原厂异常 6W 锁流 (full_lim <= 15) 且低电压 (<4.20V)；绝不覆写正常 FCL 过压限流 (如 46 档) */
+		if (cc_safe && vbat < 4200 && g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) &&
 		    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
-		    full_lim > 0 && full_lim < (u32)target_100) {
+		    full_lim > 0 && full_lim <= 15 && full_lim < (u32)target_100) {
 			WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_full), (u32)target_100);
 		}
 	}
