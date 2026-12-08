@@ -2285,11 +2285,10 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 
 	/*
-	 * 恒流段 vs 恒压段分级护栏：
-	 * - 低中压恒流段（vbat 有效、采样 <10s 且 < 4.32V）：FAS 模式下 DTBO 电压阶梯 cur_max 仅作起步参考，
-	 *   上限以真实硬件规格 min(temp_curr, spec_curr) 为准，避免旧电池/瞬时压降把功率提前锁死在 2.5A；
-	 * - 高压恒压段（vbat >= 4.32V 或采样过期）：严格将 cur_max 纳入 hw_cap_100 且绝不抬高 off_max，
-	 *   防止 vbatt 冲破 4.55V 触发 CHG_FULL_VOTER 直接断充归 0W。
+	 * 严守原厂电压阶梯 cur_max (chip->off_max / fastchg_curv2)，绝不覆写 off_max：
+	 * - 向下覆写 off_max 会形成自锁棘轮（降温后永不恢复）；
+	 * - 向上抬高 off_max 会绕过原厂电压/内阻阶梯，实测在 68% 电量高内阻电芯上会瞬间把 gauge_vbatt 顶到 4528mV 触发硬件断充归 0W！
+	 * 控流目标统一写入 chip->off_ap，由原厂 min(off_max, off_ap, temp_curr, spec_curr, full_limit) 仲裁。
 	 */
 	{
 		bool cc_safe = false;
@@ -2304,8 +2303,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		hw_cap_100 = (int)temp_curr;
 		if (spec_curr > 0 && (int)spec_curr < hw_cap_100)
 			hw_cap_100 = (int)spec_curr;
-		if ((!cc_safe || READ_ONCE(g_active_cfg.ctrl_mode) != 1) &&
-		    cur_max > 0 && cur_max <= 150 && (int)cur_max < hw_cap_100)
+		if (cur_max > 0 && cur_max <= 150 && (int)cur_max < hw_cap_100)
 			hw_cap_100 = (int)cur_max;
 		if (hw_cap_100 < 5)
 			return 0;
@@ -2360,10 +2358,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 
 		atomic_inc(&stat_calls);
 
-		/* 控流目标统一写入 off_ap（永不向下覆写 off_max 防止自锁）；恒流安全段下 FAS 仅在 cur_max 偏低时按需向上放行 */
 		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
-		if (cc_safe && READ_ONCE(g_active_cfg.ctrl_mode) == 1 && cur_max < (u32)target_100)
-			WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_max), (u32)target_100);
 
 		/* 条件放宽 full_limit：仅限新鲜有效且非恒压段（vbat < 4.32V），过期或恒压段 100% 放行原厂 */
 		if (cc_safe && g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) &&
