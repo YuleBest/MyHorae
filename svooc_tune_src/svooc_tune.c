@@ -1172,11 +1172,16 @@ static int get_vfull_mv(void)
 {
 	int fv = atomic_read(&g_cached_fv_max_mv);
 	int dv = atomic_read(&g_design_vfull_mv);
-	u64 ts = (u64)atomic64_read(&g_fv_max_ts_ns);
 	u64 now = ktime_get_boottime_ns();
 	u64 dts = (u64)atomic64_read(&g_design_ts_ns);
-	bool fv_ok = (fv >= 4100 && fv <= 4700 && ts != 0 && now >= ts &&
-		      (now - ts) < 120000000000ULL);
+	/*
+	 * fv 不做时间过期：FV_MAX 是设备的静态属性，而投票只在数值变化时才写入，
+	 * 数值一旦稳定就再也不刷新时间戳。实测 4435 稳定后 120s 即被判过期，
+	 * vfull 归 0 导致刹车整块 fail-open（参数开着、参考值也对，却完全不动作）。
+	 * 脏值防护改由「范围校验 + 写入侧单调取大」承担：污染方向恒为临时降 CV
+	 * （实测把 4460 写成 4141），取大即可抑制。
+	 */
+	bool fv_ok = (fv >= 4100 && fv <= 4700);
 	/* design 同样要求新鲜：被拒的脏样本不会刷新时间戳，最多存活 120s 自动过期 */
 	bool dv_ok = (dv >= 4100 && dv <= 4700 && dts != 0 && now >= dts &&
 		      (now - dts) < 120000000000ULL);
@@ -2362,12 +2367,19 @@ module_param_cb(fas_diag, &fas_diag_ops, NULL, 0444);
  */
 static int hw_raw_get(char *buf, const struct kernel_param *kp)
 {
+	u64 now = ktime_get_boottime_ns();
+	u64 fts = (u64)atomic64_read(&g_fv_max_ts_ns);
+	long fv_age = -1;
+
+	if (fts != 0 && now >= fts)
+		fv_age = (long)((now - fts) / 1000000000ULL);
+
 	return scnprintf(buf, PAGE_SIZE,
 			 "cur_max=%d stock=%d ours=%d target=%d cap=%d "
 			 "full_lim=%d temp_curr=%d spec_curr=%d "
 			 "vfull=%d vbat=%d soc=%d relax=%d step=%d raise=%d restore=%d vbrake=%d "
 			 "cliff=%d ncliff=%d band=%d,%d,%d,%d floor=%d/%d hwmax=%d fb=%d "
-			 "fv=%d dv=%d socmin=%d\n",
+			 "fv=%d dv=%d socmin=%d fvage=%lds\n",
 			 atomic_read(&g_ladder_cur_max), atomic_read(&g_ladder_stock),
 			 atomic_read(&g_ladder_ours), atomic_read(&g_ladder_target),
 			 atomic_read(&g_ladder_cap),
@@ -2384,7 +2396,7 @@ static int hw_raw_get(char *buf, const struct kernel_param *kp)
 			 READ_ONCE(vbrake_floor_ma), READ_ONCE(vbrake_floor_pct),
 			 hw_cap_ceiling_100(), READ_ONCE(vfull_fallback_mv),
 			 atomic_read(&g_cached_fv_max_mv), atomic_read(&g_design_vfull_mv),
-			 READ_ONCE(vbrake_soc_min));
+			 READ_ONCE(vbrake_soc_min), fv_age);
 }
 
 static const struct kernel_param_ops hw_raw_ops = { .get = hw_raw_get };
@@ -3313,7 +3325,9 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 			if (fv > 5500)
 				fv /= 2;
 			if (fv >= 4100 && fv <= 4700) {
-				atomic_set(&g_cached_fv_max_mv, fv);
+				/* 单调取大：临时降 CV 的投票不得覆盖已学到的真实 FV */
+				if (fv > atomic_read(&g_cached_fv_max_mv))
+					atomic_set(&g_cached_fv_max_mv, fv);
 				atomic64_set(&g_fv_max_ts_ns,
 					     (s64)ktime_get_boottime_ns());
 			}
