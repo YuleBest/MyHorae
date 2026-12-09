@@ -1032,6 +1032,48 @@ function assignHalToLevel(halIdx, lvl) {
   validateConfig();
 }
 
+function updateOffsetGuide(guideId, slider, labels) {
+  const guide = $(guideId);
+  if (!guide || !slider) return;
+  const rawPos = parseFloat(slider.value) || 0;
+  const maxAbs = Math.max(Math.abs(parseFloat(slider.min) || 0), Math.abs(parseFloat(slider.max) || 1), 1);
+  const pct = Math.max(-50, Math.min(50, (rawPos / maxAbs) * 50));
+  const relaxDir = guide.dataset.relaxDir === 'left' ? 'left' : 'right';
+
+  let state = 'neutral';
+  if (Math.abs(rawPos) >= 0.001) {
+    const isRelax = (relaxDir === 'right' && rawPos > 0) || (relaxDir === 'left' && rawPos < 0);
+    state = isRelax ? 'relax' : 'cool';
+  }
+  guide.dataset.state = state;
+
+  const fill = guide.querySelector('.offset-guide-fill');
+  if (fill) {
+    if (pct > 0) {
+      fill.style.left = '50%';
+      fill.style.width = `${pct.toFixed(1)}%`;
+    } else if (pct < 0) {
+      fill.style.left = `${(50 + pct).toFixed(1)}%`;
+      fill.style.width = `${(-pct).toFixed(1)}%`;
+    } else {
+      fill.style.left = '50%';
+      fill.style.width = '0%';
+    }
+  }
+
+  const leftEl = guide.querySelector('.offset-guide-left');
+  const rightEl = guide.querySelector('.offset-guide-right');
+  if (leftEl) leftEl.classList.toggle('is-active', rawPos < -0.001);
+  if (rightEl) rightEl.classList.toggle('is-active', rawPos > 0.001);
+
+  const stateEl = guide.querySelector('.offset-guide-state');
+  if (stateEl) {
+    if (state === 'relax') stateEl.textContent = labels.relax;
+    else if (state === 'cool') stateEl.textContent = labels.cool;
+    else stateEl.textContent = labels.neutral || '原厂默认';
+  }
+}
+
 function syncOffsetSliderDisplay() {
   const slider = $('offsetSlider');
   const lbl = $('offsetValLabel');
@@ -1059,6 +1101,11 @@ function syncOffsetSliderDisplay() {
   } else {
     lbl.textContent = `约 ${signStr} (含自定义微调)`;
   }
+  updateOffsetGuide('offsetGuide', slider, {
+    cool: '当前：更凉爽',
+    relax: '当前：放宽温控',
+    neutral: '原厂默认'
+  });
   syncHalOffsetSliderDisplay();
 }
 
@@ -1098,6 +1145,11 @@ function syncHalOffsetSliderDisplay() {
   } else {
     lbl.textContent = `约 ${signStr}`;
   }
+  updateOffsetGuide('halOffsetGuide', slider, {
+    cool: '当前：提前上报',
+    relax: '当前：延后上报',
+    neutral: '原厂默认'
+  });
 }
 
 function onHalOffsetSliderChange(rawVal) {
@@ -1479,6 +1531,11 @@ function syncFittingOffsetSliderDisplay() {
   } else {
     lbl.textContent = `约 ${signStr} (含自定义微调)`;
   }
+  updateOffsetGuide('fittingOffsetGuide', slider, {
+    cool: '当前：抬高壳温',
+    relax: '当前：压低壳温',
+    neutral: '原厂默认'
+  });
 
   if (previewEl) {
     const liveT = parseFloat(tele.temp_celsius);

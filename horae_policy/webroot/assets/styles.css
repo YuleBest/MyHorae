@@ -568,6 +568,100 @@ button.icon-btn svg {
   font-variant-numeric: tabular-nums;
   margin-top: 2px;
 }
+
+/* Directional Offset Indicator Bar */
+.offset-guide {
+  --guide-cool: #0284c7;
+  --guide-cool-soft: rgba(2, 132, 199, 0.14);
+  --guide-relax: #ea580c;
+  --guide-relax-soft: rgba(234, 88, 12, 0.14);
+  margin-top: 7px;
+}
+[data-theme="dark"] .offset-guide {
+  --guide-cool: #38bdf8;
+  --guide-cool-soft: rgba(56, 189, 248, 0.18);
+  --guide-relax: #fb923c;
+  --guide-relax-soft: rgba(251, 146, 60, 0.18);
+}
+.offset-guide-bar {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: linear-gradient(90deg, var(--guide-cool-soft) 0%, var(--md-surface-container-highest) 50%, var(--guide-relax-soft) 100%);
+}
+.offset-guide[data-relax-dir="left"] .offset-guide-bar {
+  background: linear-gradient(90deg, var(--guide-relax-soft) 0%, var(--md-surface-container-highest) 50%, var(--guide-cool-soft) 100%);
+}
+.offset-guide-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 0;
+  border-radius: 999px;
+  transition: left 0.14s ease, width 0.14s ease, background-color 0.14s ease;
+}
+.offset-guide[data-state="cool"] .offset-guide-fill {
+  background-color: var(--guide-cool);
+}
+.offset-guide[data-state="relax"] .offset-guide-fill {
+  background-color: var(--guide-relax);
+}
+.offset-guide-mid {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background-color: var(--md-outline);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.offset-guide-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+.offset-guide-side {
+  color: var(--md-on-surface-variant);
+  opacity: 0.78;
+  font-weight: 500;
+  transition: color 0.14s ease, opacity 0.14s ease;
+}
+.offset-guide-side[data-role="cool"].is-active {
+  color: var(--guide-cool);
+  opacity: 1;
+  font-weight: 700;
+}
+.offset-guide-side[data-role="relax"].is-active {
+  color: var(--guide-relax);
+  opacity: 1;
+  font-weight: 700;
+}
+.offset-guide-state {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  background-color: var(--md-surface-container-high);
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+.offset-guide[data-state="cool"] .offset-guide-state {
+  color: var(--guide-cool);
+  background-color: var(--guide-cool-soft);
+}
+.offset-guide[data-state="relax"] .offset-guide-state {
+  color: var(--guide-relax);
+  background-color: var(--guide-relax-soft);
+}
 .ctrl-row {
   display: flex;
   align-items: center;
