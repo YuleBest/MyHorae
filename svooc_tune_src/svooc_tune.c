@@ -975,6 +975,41 @@ static int vbrake_soc_min = 55;
 module_param(vbrake_soc_min, int, 0644);
 MODULE_PARM_DESC(vbrake_soc_min, "only enable vbrake above this SOC percent (default 55, 0 = always)");
 
+/*
+ * IR 补偿：刹车前先把带载电压还原成电芯电压 v_cell = vbat - ibat*R。
+ *
+ * 为什么需要：带载端电压 = 电芯电压 + ibat*R，而 FV 是电芯侧的 CV 目标，
+ * 两者直接比较必然随电流提前误判。实测本机 R≈10mOhm，4.35A 时虚高 44mV，
+ * 导致 soc 66% 刚进 CV 就判越线并每拍 -300mA，而 OEM 此时仍在正常 2.4A 充电。
+ * 内阻越大、电流越大，这个偏差越致命——高内阻电芯正是"频繁撞断崖"的机型。
+ *
+ * 默认关闭：多数平台的 OEM CV 曲线本身已含 IR 补偿，模块不需要独立判断；
+ * 只有需要模块自行接管电压管理（如放开 relax_cur_max 提功率）时才打开。
+ */
+static bool ir_comp;
+module_param(ir_comp, bool, 0644);
+MODULE_PARM_DESC(ir_comp, "compensate IR drop (v_cell = vbat - ibat*mOhm/1000) before vbrake compare (default N)");
+
+/* 电池包内阻 (mOhm)，仅在 ir_comp=1 时生效。典型锂电 5-20mOhm，高内阻老电芯可到 40+ */
+static int ir_mohm = 10;
+module_param(ir_mohm, int, 0644);
+MODULE_PARM_DESC(ir_mohm, "pack internal resistance in mOhm for ir_comp (default 10, 1-80)");
+
+/*
+ * OEM 让位：原厂自己已经降流时，模块不再主动砍，只维持当前电流。
+ *
+ * 模块刹车与原厂 CV 曲线在做同一件事，叠加就是重复削减。实测本机 soc 58 起
+ * cap 就从 3600 降到 3000（原厂 CV），模块此时再按 FV 门槛砍到 2400，功率
+ * 从 22W 掉到 6-11W，而端电压根本没超。判据用 cap 相对本会话峰值跌幅（20%），
+ * 是原厂的通用行为，不依赖任何机型常量。
+ */
+static bool vbrake_oem_yield = true;
+module_param(vbrake_oem_yield, bool, 0644);
+MODULE_PARM_DESC(vbrake_oem_yield, "yield vbrake to OEM once its cap drops 20% from session peak (default Y)");
+
+/* 本会话观测到的 hw_cap 峰值 (0.1A)，用于判断原厂是否已自行降流；充电开始时清零 */
+static atomic_t g_cap_peak_100 = ATOMIC_INIT(0);
+
 /* 满电截止电压兜底 (mV)：0 = fail-open（三源都不可信时跳过电压刹车，绝不猜值） */
 static int vfull_fallback_mv;
 module_param(vfull_fallback_mv, int, 0644);
@@ -997,6 +1032,7 @@ static atomic_t g_ladder_specc = ATOMIC_INIT(0);    /* spec_curr 原始值 */
 static atomic_t stat_ladder_raise = ATOMIC_INIT(0);
 static atomic_t stat_ladder_restore = ATOMIC_INIT(0);
 static atomic_t stat_vbrake = ATOMIC_INIT(0);
+static atomic_t stat_oem_yield = ATOMIC_INIT(0);
 
 static int ctrl_mode = 1;
 module_param(ctrl_mode, int, 0644);
@@ -1105,6 +1141,22 @@ static atomic_t g_fault_mask = ATOMIC_INIT(0);
 #define FAULT_STOP_SOC        BIT(5)
 static atomic64_t g_btemp_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_ibat_ma = ATOMIC_INIT(0);
+
+/*
+ * 刹车比较用的电压：ir_comp 开启时把带载电压还原成电芯电压。
+ * 关闭时直接返回带载电压（多数平台原厂 CV 已按带载口径补偿）。
+ */
+static int vcmp_cell_mv(int vbat_mv)
+{
+	int ib;
+
+	if (!READ_ONCE(ir_comp))
+		return vbat_mv;
+	ib = atomic_read(&g_cached_ibat_ma);
+	if (ib <= 0)
+		return vbat_mv;
+	return vbat_mv - (ib * clamp(READ_ONCE(ir_mohm), 1, 80)) / 1000;
+}
 static atomic_t g_cached_ibus_ma = ATOMIC_INIT(0);
 static atomic_t g_cached_pwr_mw = ATOMIC_INIT(0);
 static atomic_t g_is_dual_cell = ATOMIC_INIT(0);
@@ -1538,6 +1590,12 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	if (vbat > 2500 && atomic_read(&g_vbat_valid)) {
 		int v_full = get_vfull_mv();
 		bool vb = false;
+		/*
+		 * 比较用的电压。ir_comp 开启时去掉 IR 压降还原成电芯电压；
+		 * 关闭时沿用带载电压（原厂已做补偿的平台上更贴近其判断口径）。
+		 */
+		bool ir_on = READ_ONCE(ir_comp);
+		int vcmp = vcmp_cell_mv(vbat);
 
 		if (v_full > 0 && READ_ONCE(vbrake_p1) > 0 &&
 		    atomic_read(&g_cached_soc) >= clamp(READ_ONCE(vbrake_soc_min), 0, 100)) {
@@ -1552,36 +1610,57 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 			b3 = max(b3, b2);
 			b4 = max(b4, b3);
 
-			/* 自校准收窄：断崖下方留 20mV，且不深于最松档（脏样本不得导致死锁） */
-			if (cliff > 3000 && cliff < v_full) {
+			/*
+			 * 自校准收窄：断崖下方留 20mV。
+			 * ir_comp 开启时跳过——IR 补偿已经从物理上给出了电芯电压，
+			 * cliff 是基于带载电压的启发式，两者叠加会重复收窄。
+			 * 区间取 [20, b4]：收窄方向就是"更早介入"，不能被 clamp 抬回 b1
+			 * （旧写法 clamp(cm, b1, b4) 在 cm<b1 时返回 b1，等于自校准从未生效）。
+			 */
+			if (!ir_on && cliff > 3000 && cliff < v_full) {
 				int cm = v_full - cliff + 20;
 
-				b1 = clamp(cm, b1, b4);
+				b1 = clamp(cm, 20, b4);
 			}
 
-			if (vbat >= v_full - b1) {
+			if (vcmp >= v_full - b1) {
 				if (delta > -300)
 					delta = -300;
 				fas_limit_reason = LIMIT_OEM_CV;
 				atomic_inc(&stat_vbrake);
 				vb = true;
-			} else if (vbat >= v_full - b2) {
+			} else if (vcmp >= v_full - b2) {
 				if (delta > -200)
 					delta = -200;
 				if (fas_limit_reason == LIMIT_NONE)
 					fas_limit_reason = LIMIT_OEM_CV;
 				atomic_inc(&stat_vbrake);
 				vb = true;
-			} else if (vbat >= v_full - b3 && delta > 0) {
+			} else if (vcmp >= v_full - b3 && delta > 0) {
 				delta = 0;
 				if (fas_limit_reason == LIMIT_NONE)
 					fas_limit_reason = LIMIT_OEM_CV;
 				atomic_inc(&stat_vbrake);
 				vb = true;
-			} else if (vbat >= v_full - b4 && delta > 100) {
+			} else if (vcmp >= v_full - b4 && delta > 100) {
 				delta = 100;
 				atomic_inc(&stat_vbrake);
 				vb = true;
+			}
+		}
+
+		/*
+		 * OEM 让位：原厂 cap 已从本会话峰值跌 20% 以上，说明它在按自己的
+		 * CV 曲线降流，模块再叠加就是重复削减——实测端电压未超而功率从
+		 * 22W 被压到 6-11W。让位后只维持当前目标，既不砍也不加。
+		 */
+		if (vb && READ_ONCE(vbrake_oem_yield)) {
+			int peak = atomic_read(&g_cap_peak_100);
+
+			if (peak > 0 && hw_cap_100 * 100 < peak * 80) {
+				delta = 0;
+				atomic_inc(&stat_oem_yield);
+				vb = false;
 			}
 		}
 
@@ -1864,6 +1943,9 @@ static void psy_poll_fn(struct work_struct *work)
 	atomic_set(&g_cached_ibat_ma, charging ? cur_ibat : 0);
 	atomic_set(&g_cached_ibus_ma, charging ? cur_ibus : 0);
 	atomic_set(&g_cached_pwr_mw, (charging && got_vbat) ? ((cur_vbat * cur_ibat) / 1000) : 0);
+	/* 新一次充电会话：cap 峰值重新学习，避免上一轮的高 cap 压制本轮让位判断 */
+	if (charging && !atomic_read(&g_cached_charging))
+		atomic_set(&g_cap_peak_100, 0);
 	atomic_set(&g_cached_charging, charging ? 1 : 0);
 	atomic_set(&g_psy_valid, (got_soc && got_temp) ? 1 : 0);
 
@@ -2391,7 +2473,8 @@ static int hw_raw_get(char *buf, const struct kernel_param *kp)
 			 "full_lim=%d temp_curr=%d spec_curr=%d "
 			 "vfull=%d vbat=%d soc=%d relax=%d step=%d raise=%d restore=%d vbrake=%d "
 			 "cliff=%d ncliff=%d band=%d,%d,%d,%d floor=%d/%d hwmax=%d fb=%d "
-			 "fv=%d dv=%d socmin=%d fvage=%lds\n",
+			 "fv=%d dv=%d socmin=%d fvage=%lds "
+			 "vcell=%d ir=%d/%d peak=%d yld=%d\n",
 			 atomic_read(&g_ladder_cur_max), atomic_read(&g_ladder_stock),
 			 atomic_read(&g_ladder_ours), atomic_read(&g_ladder_target),
 			 atomic_read(&g_ladder_cap),
@@ -2408,7 +2491,10 @@ static int hw_raw_get(char *buf, const struct kernel_param *kp)
 			 READ_ONCE(vbrake_floor_ma), READ_ONCE(vbrake_floor_pct),
 			 hw_cap_ceiling_100(), READ_ONCE(vfull_fallback_mv),
 			 atomic_read(&g_cached_fv_max_mv), atomic_read(&g_design_vfull_mv),
-			 READ_ONCE(vbrake_soc_min), fv_age);
+			 READ_ONCE(vbrake_soc_min), fv_age,
+			 vcmp_cell_mv(atomic_read(&g_cached_vbat)),
+			 READ_ONCE(ir_comp) ? 1 : 0, READ_ONCE(ir_mohm),
+			 atomic_read(&g_cap_peak_100), atomic_read(&stat_oem_yield));
 }
 
 static const struct kernel_param_ops hw_raw_ops = { .get = hw_raw_get };
@@ -2935,6 +3021,8 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		if (hw_cap_100 > hw_cap_ceiling_100())
 			hw_cap_100 = hw_cap_ceiling_100();
 		atomic_set(&g_ladder_cap, hw_cap_100);
+		if (hw_cap_100 > atomic_read(&g_cap_peak_100))
+			atomic_set(&g_cap_peak_100, hw_cap_100);
 
 		tune_lock(&flags);
 		if (g_active_cfg.stop_soc < 100) {
