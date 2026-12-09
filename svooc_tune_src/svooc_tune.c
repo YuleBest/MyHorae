@@ -21,6 +21,7 @@
 #include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
 #include <linux/power_supply.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
@@ -428,7 +429,8 @@ static struct voocphy_desc g_voocphy = {
 	.off_temp = -1, .off_spec = -1, .off_expect = -1,
 };
 static bool voocphy_kp_ok;
-static bool voocphy_kp_registered;
+/* Init/exit ownership; a runtime canary trip only clears voocphy_kp_ok. */
+static bool voocphy_registered;
 static atomic_t g_vp_canary = ATOMIC_INIT(0); /* 0=pending, 1=ok, -1=tripped */
 
 #define VP_SCAN_MAX_INSNS 320
@@ -1417,6 +1419,9 @@ static void fas_maybe_log_unlocked(const char *tag, u64 now_ns, int st, int bt,
 }
 
 static struct delayed_work psy_poll_dw;
+/* The worker never takes this mutex: stop waits for the worker under it. */
+static DEFINE_MUTEX(psy_poll_mutex);
+static bool psy_poll_ready; /* protected by psy_poll_mutex */
 static atomic_t g_unloading = ATOMIC_INIT(0);
 
 /* 过温冷却回差锁存：撞顶后退回原厂，降温 cool_hyst 后自动恢复接管 */
@@ -1663,15 +1668,20 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 	int ret;
 	unsigned long flags;
 
-	if (atomic_read(&g_unloading))
-		return -EBUSY;
 	ret = kstrtobool(val, &v);
 	if (ret)
 		return ret;
+	mutex_lock(&psy_poll_mutex);
+	if (atomic_read(&g_unloading)) {
+		ret = -EBUSY;
+		goto out;
+	}
 	WRITE_ONCE(enable, v);
+	/* Module arguments can be parsed before INIT_DELAYED_WORK. */
+	if (!psy_poll_ready)
+		goto out;
 	if (v) {
-		if (!atomic_read(&g_unloading))
-			mod_delayed_work(system_wq, &psy_poll_dw, 0);
+		mod_delayed_work(system_wq, &psy_poll_dw, 0);
 	} else {
 		cancel_delayed_work_sync(&psy_poll_dw);
 		atomic_set(&g_psy_valid, 0);
@@ -1698,7 +1708,9 @@ static int enable_set(const char *val, const struct kernel_param *kp)
 		fas_reset_locked();
 		tune_unlock(flags);
 	}
-	return 0;
+out:
+	mutex_unlock(&psy_poll_mutex);
+	return ret;
 }
 
 static int enable_get(char *buf, const struct kernel_param *kp)
@@ -2058,7 +2070,7 @@ static int fas_diag_get(char *buf, const struct kernel_param *kp)
 		atomic_read(&g_cached_btemp), bt_age,
 		atomic_read(&g_cached_ap_temp), ap_age, atomic_read(&g_ap_tz_prio),
 		sb, ss, sa, ext, lim, delta, out_ma, ieq_ma, cap_ma,
-		voocphy_kp_registered ? 1 : 0, READ_ONCE(voocphy_kp_ok) ? 1 : 0,
+		voocphy_registered ? 1 : 0, READ_ONCE(voocphy_kp_ok) ? 1 : 0,
 		atomic_read(&g_vp_canary));
 }
 
@@ -3170,6 +3182,15 @@ static bool register_voocphy_kprobe(void)
 	return true;
 }
 
+static void unregister_voocphy_kprobe(void)
+{
+	if (!voocphy_registered)
+		return;
+	unregister_kprobe(&voocphy_kp);
+	voocphy_registered = false;
+	WRITE_ONCE(voocphy_kp_ok, false);
+}
+
 static int __init svooc_tune_init(void)
 {
 	static const char * const cgcl_syms[] = {
@@ -3211,10 +3232,9 @@ static int __init svooc_tune_init(void)
 			puc_kp_ok = true;
 	}
 
-	if (register_voocphy_kprobe()) {
-		voocphy_kp_registered = true;
-		voocphy_kp_ok = true;
-	}
+	voocphy_registered = register_voocphy_kprobe();
+	if (voocphy_registered)
+		WRITE_ONCE(voocphy_kp_ok, true);
 	if (register_kretprobe(&tz_krp) == 0)
 		tz_kp_ok = true;
 	if (register_vote_kprobe())
@@ -3223,7 +3243,8 @@ static int __init svooc_tune_init(void)
 		shell_kp_ok = true;
 	register_cpa_kprobes();
 
-	if (!kp_ok && !puc_kp_ok && !voocphy_kp_ok && !vote_kp_ok && !shell_kp_ok) {
+	if (!kp_ok && !puc_kp_ok && !READ_ONCE(voocphy_kp_ok) && !vote_kp_ok && !shell_kp_ok) {
+		unregister_voocphy_kprobe();
 		if (cpa_req_kp_ok) {
 			unregister_kprobe(&cpa_req_kp);
 			cpa_req_kp_ok = false;
@@ -3240,8 +3261,11 @@ static int __init svooc_tune_init(void)
 		return -ENOENT;
 	}
 
+	mutex_lock(&psy_poll_mutex);
+	psy_poll_ready = true;
 	if (READ_ONCE(enable))
-		mod_delayed_work(system_wq, &psy_poll_dw, 0);
+		schedule_delayed_work(&psy_poll_dw, 0);
+	mutex_unlock(&psy_poll_mutex);
 	pr_info("svooc_tune: ready (enable=%d, ap_max=%d, cgcl=%d, puc=%d, voocphy=%d, vote=%d, shell=%d, cpa=%d/%d, proto=%d, led=%d, smart=%d, full=%d)\n",
 		enable ? 1 : 0, READ_ONCE(ap_max_temp),
 		kp_ok ? 1 : 0, puc_kp_ok ? 1 : 0, voocphy_kp_ok ? 1 : 0,
@@ -3255,9 +3279,12 @@ static int __init svooc_tune_init(void)
 
 static void __exit svooc_tune_exit(void)
 {
+	mutex_lock(&psy_poll_mutex);
 	atomic_set(&g_unloading, 1);
+	psy_poll_ready = false;
 	WRITE_ONCE(enable, false);
 	cancel_delayed_work_sync(&psy_poll_dw);
+	mutex_unlock(&psy_poll_mutex);
 	if (cpa_req_kp_ok) {
 		unregister_kprobe(&cpa_req_kp);
 		cpa_req_kp_ok = false;
@@ -3266,11 +3293,7 @@ static void __exit svooc_tune_exit(void)
 		unregister_kprobe(&cpa_power_kp);
 		cpa_power_kp_ok = false;
 	}
-	if (voocphy_kp_registered) {
-		unregister_kprobe(&voocphy_kp);
-		voocphy_kp_registered = false;
-		voocphy_kp_ok = false;
-	}
+	unregister_voocphy_kprobe();
 	if (shell_kp_ok) {
 		unregister_kretprobe(&shell_krp);
 		shell_kp_ok = false;
@@ -3291,7 +3314,6 @@ static void __exit svooc_tune_exit(void)
 		unregister_kretprobe(&cgcl_krp);
 		kp_ok = false;
 	}
-	cancel_delayed_work_sync(&psy_poll_dw);
 	pr_info("svooc_tune: unloaded (calls=%d overrides=%d)\n",
 		atomic_read(&stat_calls), atomic_read(&stat_overrides));
 }
