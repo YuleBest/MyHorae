@@ -1,7 +1,7 @@
 id=horae_policy
 name=Horae温控策略自定义
-version=v3.7
-versionCode=42
+version=v3.7.1
+versionCode=43
 author=汲水拾遗
 description=OPPO / OnePlus / Realme Horae 温控策略与有线快充调控 WebUI 模块。支持温控阈值与壳温拟合精调、跨内核 (5.15/6.1/6.6/6.12 4K/16K) svooc_tune 内核 voocphy 极速充电分协议曲线直控与四重安全红线兜底、天玑 thermal_core 充电温控屏蔽、全局备份及卸载自动还原原厂配置。
 updateJson=https://raw.githubusercontent.com/carvenliner/MyHorae/main/update.json
