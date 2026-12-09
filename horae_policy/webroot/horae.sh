@@ -358,6 +358,7 @@ do_backups() {
 do_del_backup() {
     need_root
     case "$1" in
+        */*|*..*) err "非法备份名称" ;;
         gbackup_*|backup_*.bin) ;;
         *) err "非法备份名称" ;;
     esac
@@ -368,6 +369,7 @@ do_del_backup() {
 do_restore_backup() {
     need_root
     case "$1" in
+        */*|*..*) err "非法备份名称" ;;
         gbackup_*|backup_*.bin) ;;
         *) err "非法备份名称" ;;
     esac

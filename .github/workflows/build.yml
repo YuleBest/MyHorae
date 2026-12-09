@@ -33,7 +33,6 @@ on:
         type: string
         default: ''
   push:
-    branches: [ main, master ]
     tags: [ 'v*' ]
 
 permissions:

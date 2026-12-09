@@ -115,11 +115,13 @@ function setThemePref(pref) {
     }
     const savedHue = localStorage.getItem('horae_monet_hue');
     if (savedHue !== null && savedHue !== '') {
-      userCustomHue = true;
       const h = parseInt(savedHue, 10);
-      document.documentElement.style.setProperty('--seed-h', h);
-      const lbl = $('monetLabel');
-      if (lbl) lbl.textContent = `自定义色 (${h}°)`;
+      if (Number.isFinite(h) && h >= 0 && h <= 360) {
+        userCustomHue = true;
+        document.documentElement.style.setProperty('--seed-h', h);
+        const lbl = $('monetLabel');
+        if (lbl) lbl.textContent = `自定义色 (${h}°)`;
+      }
     }
   } catch (e) {}
   setTimeout(updateAppearanceControls, 0);
@@ -1030,6 +1032,48 @@ function assignHalToLevel(halIdx, lvl) {
   validateConfig();
 }
 
+function updateOffsetGuide(guideId, slider, labels) {
+  const guide = $(guideId);
+  if (!guide || !slider) return;
+  const rawPos = parseFloat(slider.value) || 0;
+  const maxAbs = Math.max(Math.abs(parseFloat(slider.min) || 0), Math.abs(parseFloat(slider.max) || 1), 1);
+  const pct = Math.max(-50, Math.min(50, (rawPos / maxAbs) * 50));
+  const relaxDir = guide.dataset.relaxDir === 'left' ? 'left' : 'right';
+
+  let state = 'neutral';
+  if (Math.abs(rawPos) >= 0.001) {
+    const isRelax = (relaxDir === 'right' && rawPos > 0) || (relaxDir === 'left' && rawPos < 0);
+    state = isRelax ? 'relax' : 'cool';
+  }
+  guide.dataset.state = state;
+
+  const fill = guide.querySelector('.offset-guide-fill');
+  if (fill) {
+    if (pct > 0) {
+      fill.style.left = '50%';
+      fill.style.width = `${pct.toFixed(1)}%`;
+    } else if (pct < 0) {
+      fill.style.left = `${(50 + pct).toFixed(1)}%`;
+      fill.style.width = `${(-pct).toFixed(1)}%`;
+    } else {
+      fill.style.left = '50%';
+      fill.style.width = '0%';
+    }
+  }
+
+  const leftEl = guide.querySelector('.offset-guide-left');
+  const rightEl = guide.querySelector('.offset-guide-right');
+  if (leftEl) leftEl.classList.toggle('is-active', rawPos < -0.001);
+  if (rightEl) rightEl.classList.toggle('is-active', rawPos > 0.001);
+
+  const stateEl = guide.querySelector('.offset-guide-state');
+  if (stateEl) {
+    if (state === 'relax') stateEl.textContent = labels.relax;
+    else if (state === 'cool') stateEl.textContent = labels.cool;
+    else stateEl.textContent = labels.neutral || '原厂默认';
+  }
+}
+
 function syncOffsetSliderDisplay() {
   const slider = $('offsetSlider');
   const lbl = $('offsetValLabel');
@@ -1057,6 +1101,11 @@ function syncOffsetSliderDisplay() {
   } else {
     lbl.textContent = `约 ${signStr} (含自定义微调)`;
   }
+  updateOffsetGuide('offsetGuide', slider, {
+    cool: '当前：更凉爽',
+    relax: '当前：放宽温控',
+    neutral: '原厂默认'
+  });
   syncHalOffsetSliderDisplay();
 }
 
@@ -1096,6 +1145,11 @@ function syncHalOffsetSliderDisplay() {
   } else {
     lbl.textContent = `约 ${signStr}`;
   }
+  updateOffsetGuide('halOffsetGuide', slider, {
+    cool: '当前：提前上报',
+    relax: '当前：延后上报',
+    neutral: '原厂默认'
+  });
 }
 
 function onHalOffsetSliderChange(rawVal) {
@@ -1477,6 +1531,11 @@ function syncFittingOffsetSliderDisplay() {
   } else {
     lbl.textContent = `约 ${signStr} (含自定义微调)`;
   }
+  updateOffsetGuide('fittingOffsetGuide', slider, {
+    cool: '当前：抬高壳温',
+    relax: '当前：压低壳温',
+    neutral: '原厂默认'
+  });
 
   if (previewEl) {
     const liveT = parseFloat(tele.temp_celsius);
@@ -1586,14 +1645,19 @@ async function loadLiveZones(silent = false) {
     const topItems = items.slice(0, 16);
     const keySig = topItems.map(it => it.k).join('|');
 
+    const escAttr = s => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     if (keySig !== _renderedSensorKeys || !box.querySelector('[data-sensor-val]')) {
       _renderedSensorKeys = keySig;
-      box.innerHTML = topItems.map(it =>
-        `<div class="sensor-item"><span class="sensor-name" title="${it.k}">${it.k}</span><b class="sensor-val" data-sensor-val="${it.k}">${it.deg}</b></div>`
-      ).join('') || '<span>未找到匹配的传感器</span>';
+      box.innerHTML = topItems.map(it => {
+        const ek = escAttr(it.k);
+        return `<div class="sensor-item"><span class="sensor-name" title="${ek}">${ek}</span><b class="sensor-val" data-sensor-val="${ek}">${escAttr(it.deg)}</b></div>`;
+      }).join('') || '<span>未找到匹配的传感器</span>';
     } else {
+      const valEls = box.querySelectorAll('[data-sensor-val]');
+      const elMap = {};
+      valEls.forEach(el => { elMap[el.getAttribute('data-sensor-val')] = el; });
       topItems.forEach(it => {
-        const el = box.querySelector(`[data-sensor-val="${it.k}"]`);
+        const el = elMap[it.k];
         if (el && el.textContent !== it.deg) el.textContent = it.deg;
       });
     }
@@ -1914,23 +1978,32 @@ async function loadBackups() {
     box.innerHTML = '暂无备份记录';
     return;
   }
+  const escH = s => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const lines = r.txt.trim().split('\n').filter(Boolean);
   box.innerHTML = lines.map(l => {
     const [name, size, time, tags] = l.split('|');
-    const tagBadge = tags ? `<span class="badge-tonal" style="font-size:10px;padding:1px 6px;margin-left:4px">${tags}</span>` : '';
+    const en = escH(name);
+    const tagBadge = tags ? `<span class="badge-tonal" style="font-size:10px;padding:1px 6px;margin-left:4px">${escH(tags)}</span>` : '';
     return `
       <div class="ctrl-row">
         <div style="min-width:0">
-          <div style="font-weight:600;color:var(--md-on-surface);display:flex;align-items:center;flex-wrap:wrap">${name}${tagBadge}</div>
-          <div style="font-size:11px;color:var(--md-on-surface-variant)">${time} · ${size} B</div>
+          <div style="font-weight:600;color:var(--md-on-surface);display:flex;align-items:center;flex-wrap:wrap">${en}${tagBadge}</div>
+          <div style="font-size:11px;color:var(--md-on-surface-variant)">${escH(time)} · ${escH(size)} B</div>
         </div>
         <div style="display:flex;gap:6px;flex-shrink:0">
-          <button class="sm" onclick="restoreBackup('${name}')">恢复</button>
-          <button class="sm error-tonal" onclick="deleteBackup('${name}')">删除</button>
+          <button class="sm" data-bact="restore" data-bname="${en}">恢复</button>
+          <button class="sm error-tonal" data-bact="delete" data-bname="${en}">删除</button>
         </div>
       </div>
     `;
   }).join('');
+  box.querySelectorAll('button[data-bact]').forEach(btn => {
+    btn.onclick = () => {
+      const n = btn.getAttribute('data-bname') || '';
+      if (btn.getAttribute('data-bact') === 'restore') restoreBackup(n);
+      else deleteBackup(n);
+    };
+  });
 }
 
 async function restoreBackup(name) {
@@ -2195,8 +2268,29 @@ function chgRenderMetrics() {
 
   const socEl = $('chgMSoc');
   if (socEl) socEl.textContent = Number.isFinite(soc) && soc >= 0 ? (soc + '%') : '--%';
+  const chipSocEl = $('chgMChipSoc');
+  if (chipSocEl) {
+    const chipSoc = chgLastStatus.chip_soc !== undefined ? Number(chgLastStatus.chip_soc) : -1;
+    if (Number.isFinite(chipSoc) && chipSoc >= 0) {
+      chipSocEl.textContent = '真实 ' + chipSoc + '%';
+      chipSocEl.style.display = 'block';
+    } else {
+      chipSocEl.style.display = 'none';
+    }
+  }
   const vbatEl = $('chgMVbat');
   if (vbatEl) vbatEl.textContent = vbat > 0 ? ((vbat / 1000).toFixed(2) + ' V') : '-- V';
+  const cycWrap = $('chgMCycleWrap');
+  const cycEl = $('chgMCycle');
+  if (cycWrap && cycEl) {
+    const cyc = chgLastStatus.cycle_count !== undefined ? Number(chgLastStatus.cycle_count) : -1;
+    if (Number.isFinite(cyc) && cyc >= 0) {
+      cycEl.textContent = cyc + '次';
+      cycWrap.style.display = 'inline-flex';
+    } else {
+      cycWrap.style.display = 'none';
+    }
+  }
 
   const protoEl = $('chgMProto');
   if (protoEl) {
@@ -2489,10 +2583,11 @@ async function chgRefreshStatus() {
         if (!hasKo && !loaded) {
           svSub.textContent = '当前内核版本未找到匹配的 svooc_tune.ko';
         } else if (Number(s.sv_vp_ok) === 1) {
+          const modeTxt = Number(s.sv_mode) === 0 ? '探进模式(功率优先)' : 'FAS(温度优先)';
           const cur = (loaded && en && ready && Number(s.usb_online) > 0 && Number(s.sv_out) > 0)
             ? ` · 壳温 ${(chgGetLiveShellTempDeci(s)/10).toFixed(1)}°C → ${(Number(s.sv_out)/10).toFixed(1)}A`
             : '';
-          svSub.textContent = `voocphy 曲线直控已就绪 · /data/adb/horae_policy/curves/${cur}`;
+          svSub.textContent = `voocphy 直控已就绪 · ${modeTxt}${cur}`;
         } else {
           const isMa = Number(s.sv_max) > 100;
           const unit = isMa ? 'mA' : '档';
@@ -2531,6 +2626,7 @@ async function chgRefreshStatus() {
           if ($('svApMaxSlider') && Number(v) >= 45) $('svApMaxSlider').value = v;
         }
         if ($('svBypassFullSwitch') && s.sv_full !== undefined) $('svBypassFullSwitch').checked = Number(s.sv_full) === 1;
+        if ($('svDebugLogSwitch') && s.sv_debug !== undefined) $('svDebugLogSwitch').checked = Number(s.sv_debug) === 1;
         if ($('svBypassLedSwitch') && s.sv_led !== undefined) $('svBypassLedSwitch').checked = Number(s.sv_led) === 1;
         if ($('svBypassSmartSwitch') && s.sv_smart !== undefined) $('svBypassSmartSwitch').checked = Number(s.sv_smart) === 1;
         if ($('svCtrlModeSelect') && s.sv_mode !== undefined) {
@@ -2543,10 +2639,10 @@ async function chgRefreshStatus() {
           if ($('svTargetTempSlider')) $('svTargetTempSlider').value = v;
         }
         if ($('svPidProfileSelect') && s.sv_pid_prof !== undefined) {
-          $('svPidProfileSelect').value = String(Math.max(0, Math.min(2, Number(s.sv_pid_prof) || 0)));
+          svSetPidProfile(s.sv_pid_prof, false);
         }
         if ($('svProtoModeSelect') && s.sv_proto !== undefined) {
-          $('svProtoModeSelect').value = String(Math.max(0, Math.min(4, Number(s.sv_proto) || 0)));
+          svSetProtoMode(s.sv_proto, false);
         }
       }
       const fasTel = $('svFasTelemetry');
@@ -2565,6 +2661,19 @@ async function chgRefreshStatus() {
           fasTel.textContent = `${chTag} · 温升 ${Number(sl) > 0 ? '+' : ''}${sl}°C/分 · 功率 ${pw}W${rsnTxt}${ext}`;
         } else {
           fasTel.textContent = `${chTag} · 自动屏蔽外部软限流（严格保留旁路充电与红线）`;
+        }
+      }
+      const probeTel = $('svProbeTelemetry');
+      if (probeTel) {
+        const isProbe = Number(s.sv_mode) === 0;
+        if (loaded && en && isProbe && Number(s.usb_online) > 0) {
+          const idxNum = Number(s.sv_idx);
+          const stepTxt = idxNum >= 0 ? `第 ${idxNum + 1} 档` : '待机';
+          const sl = (Number(s.sv_slope_now || 0) / 10).toFixed(1);
+          const outA = Number(s.sv_out) > 0 ? `${(Number(s.sv_out) / 10).toFixed(1)}A` : '--';
+          probeTel.textContent = `探进运行中 · ${stepTxt} · 温升 ${Number(sl) > 0 ? '+' : ''}${sl}°C/分 · 目标 ${outA}`;
+        } else {
+          probeTel.textContent = '探进待机 · 低温段优先拉满硬件/电压上限，升温逐档回落，降温企稳后自动试探升档';
         }
       }
     }
@@ -3543,12 +3652,9 @@ function svSetCtrlMode(mode, userAction) {
   if (btnFas) btnFas.classList.toggle('active', m === 1);
   if (btnCurve) btnCurve.classList.toggle('active', m === 0);
   const fasBox = $('svFasBox');
-  const curveBox = $('svCurveBox');
+  const probeBox = $('svProbeBox');
   if (fasBox) fasBox.style.display = m === 1 ? 'flex' : 'none';
-  if (curveBox) curveBox.style.display = m === 0 ? 'flex' : 'none';
-  if (m === 0 && typeof chgRenderChart === 'function') {
-    chgRenderChart();
-  }
+  if (probeBox) probeBox.style.display = m === 0 ? 'flex' : 'none';
   if (userAction) {
     _svTuneUserEditing = true;
     chgMarkPending();
@@ -3558,6 +3664,55 @@ function svSetCtrlMode(mode, userAction) {
 function svOnModeChange() {
   const sel = $('svCtrlModeSelect');
   svSetCtrlMode(sel ? sel.value : 1, false);
+}
+
+function svSetPidProfile(prof, userAction) {
+  const p = Math.max(0, Math.min(2, Number(prof) || 0));
+  const inp = $('svPidProfileSelect');
+  if (inp) inp.value = String(p);
+  for (let i = 0; i <= 2; i++) {
+    const b = $('svBtnProf' + i);
+    if (b) b.classList.toggle('active', i === p);
+  }
+  if (userAction) {
+    _svTuneUserEditing = true;
+    chgMarkPending();
+  }
+}
+
+const SV_PROTO_SHORT_LABELS = ['协议: 原厂', '禁用 UFCS', '仅 SVOOC', '仅 PPS', '仅 UFCS'];
+
+function svToggleProtoMenu(ev) {
+  if (ev) ev.stopPropagation();
+  const dd = $('svProtoDd');
+  if (dd) dd.classList.toggle('open');
+}
+
+document.addEventListener('click', (ev) => {
+  const dd = $('svProtoDd');
+  if (dd && dd.classList.contains('open') && !dd.contains(ev.target)) {
+    dd.classList.remove('open');
+  }
+});
+
+function svSetProtoMode(mode, userAction) {
+  const m = Math.max(0, Math.min(4, Number(mode) || 0));
+  const inp = $('svProtoModeSelect');
+  if (inp) inp.value = String(m);
+  for (let i = 0; i <= 4; i++) {
+    const b = $('svBtnProto' + i);
+    if (b) b.classList.toggle('active', i === m);
+  }
+  const lbl = $('svProtoDdLabel');
+  if (lbl) lbl.textContent = SV_PROTO_SHORT_LABELS[m] || '协议: 原厂';
+  const btn = $('svProtoDdBtn');
+  if (btn) btn.classList.toggle('is-custom', m !== 0);
+  const dd = $('svProtoDd');
+  if (dd) dd.classList.remove('open');
+  if (userAction) {
+    _svTuneUserEditing = true;
+    chgMarkPending();
+  }
 }
 
 async function svoocTuneToggle(checked) {
@@ -3579,6 +3734,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
   const bypassLed = $('svBypassLedSwitch')?.checked ? 1 : 0;
   const bypassSmart = $('svBypassSmartSwitch') ? ($('svBypassSmartSwitch').checked ? 1 : 0) : 1;
   const bypassFull = $('svBypassFullSwitch') ? ($('svBypassFullSwitch').checked ? 1 : 0) : 1;
+  const debugLog = $('svDebugLogSwitch') ? ($('svDebugLogSwitch').checked ? 1 : 0) : 1;
   const ctrlMode = $('svCtrlModeSelect') ? (parseInt($('svCtrlModeSelect').value, 10) === 0 ? 0 : 1) : 1;
   const targetT = $('svTargetTempInput') ? svReadDeci('svTargetTempInput') : 425;
   const pidProf = $('svPidProfileSelect') ? parseInt($('svPidProfileSelect').value, 10) : 1;
@@ -3608,7 +3764,7 @@ async function svoocTuneApplyCore(forceEnable, silent) {
     throw new Error(svRangeErrs.join('；'));
   }
   const out = await chgKsuExec(
-    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull} ${coolHyst} ${ctrlMode} ${targetT} ${pidProf} ${protoMode}`
+    `sh "${CHG_CTL}" svooc_tune_apply ${en} "${steps}" ${hold} ${hyst} ${slope} ${safeT} ${battT} ${stopSoc} ${apMax} ${bypassLed} ${bypassSmart} ${bypassFull} ${coolHyst} ${ctrlMode} ${targetT} ${pidProf} ${protoMode} ${debugLog}`
   );
   _svTuneUserEditing = false;
   if (out && out.includes('ERR:')) {
@@ -4163,4 +4319,25 @@ function lgSetWallDim(v) {
   } catch (e) {}
   const themeObs = new MutationObserver(lgUpdateWallScrim);
   themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+})();
+
+function openWelcomeModal() {
+  const m = $('welcomeModal');
+  if (m) m.classList.add('open');
+}
+
+function closeWelcomeModal() {
+  const m = $('welcomeModal');
+  if (m) m.classList.remove('open');
+  try { localStorage.setItem('myhorae_welcome_v1', '1'); } catch (e) {}
+}
+
+(function maybeShowWelcomeModal() {
+  try {
+    if (localStorage.getItem('myhorae_welcome_v1') !== '1') {
+      openWelcomeModal();
+    }
+  } catch (e) {
+    openWelcomeModal();
+  }
 })();

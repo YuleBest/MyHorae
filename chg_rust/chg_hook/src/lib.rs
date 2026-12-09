@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const REDIRECT_RULES: &[(&[u8], &[u8])] = &[
-    (b"/odm/firmware/fastchg/", b"/data/oplus_lib/"),
+    (b"/odm/firmware/fastchg/", b"/data/adb/horae_policy/curves/"),
     (b"/vendor/etc/thermal/", b"/data/vendor/thermal/custom/"),
 ];
 
@@ -249,11 +249,19 @@ fn find_page_prot(addr: usize) -> Option<c_int> {
     let reader = BufReader::new(file);
     for line in reader.lines().map_while(Result::ok) {
         let mut parts = line.split_whitespace();
-        let range = parts.next()?;
-        let perms = parts.next()?;
+        let (Some(range), Some(perms)) = (parts.next(), parts.next()) else {
+            continue;
+        };
         let mut bounds = range.split('-');
-        let start = usize::from_str_radix(bounds.next()?, 16).ok()?;
-        let end = usize::from_str_radix(bounds.next()?, 16).ok()?;
+        let (Some(s_hex), Some(e_hex)) = (bounds.next(), bounds.next()) else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (
+            usize::from_str_radix(s_hex, 16),
+            usize::from_str_radix(e_hex, 16),
+        ) else {
+            continue;
+        };
         if addr >= start && addr < end {
             let mut prot = 0;
             if perms.as_bytes().first() == Some(&b'r') {
@@ -283,8 +291,12 @@ fn find_exe_base() -> Option<usize> {
             }
         };
         if matched {
-            let addr_hex = line.split('-').next()?;
-            return usize::from_str_radix(addr_hex, 16).ok();
+            let Some(addr_hex) = line.split('-').next() else {
+                continue;
+            };
+            if let Ok(base) = usize::from_str_radix(addr_hex, 16) {
+                return Some(base);
+            }
         }
     }
     None

@@ -381,6 +381,92 @@ button.icon-btn svg {
   gap: 2px;
   flex-shrink: 0;
 }
+.md-glass-dd {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.md-glass-dd-btn {
+  height: 28px;
+  padding: 0 9px 0 10px;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg-sub);
+  box-shadow: var(--glass-shadow-sub);
+  color: var(--md-on-surface);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+.md-glass-dd-btn:active { transform: scale(0.96); }
+.md-glass-dd-btn.is-custom {
+  background: color-mix(in srgb, var(--md-primary) 16%, var(--glass-bg-sub));
+  border-color: color-mix(in srgb, var(--md-primary) 42%, transparent);
+  color: var(--md-primary);
+}
+.md-glass-dd-btn svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.72;
+  transition: transform 0.18s ease;
+}
+.md-glass-dd.open .md-glass-dd-btn svg { transform: rotate(180deg); }
+.md-glass-dd-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 80;
+  min-width: 158px;
+  padding: 4px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--md-surface-container-high, var(--md-surface)) 86%, transparent);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--sh-overlay, 0 8px 28px rgba(0, 0, 0, 0.18));
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+.md-glass-dd.open .md-glass-dd-menu { display: flex; }
+.md-glass-dd-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--md-on-surface);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 7px 10px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.md-glass-dd-item:active { background: color-mix(in srgb, var(--md-primary) 12%, transparent); }
+.md-glass-dd-item.active {
+  background: color-mix(in srgb, var(--md-primary) 18%, transparent);
+  color: var(--md-primary);
+  font-weight: 600;
+}
+.md-glass-dd-item .dd-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--md-primary);
+  opacity: 0;
+  flex-shrink: 0;
+}
+.md-glass-dd-item.active .dd-dot { opacity: 1; }
 .md-seg-opt {
   height: 28px;
   padding: 0 11px;
@@ -481,6 +567,100 @@ button.icon-btn svg {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   margin-top: 2px;
+}
+
+/* Directional Offset Indicator Bar */
+.offset-guide {
+  --guide-cool: #0284c7;
+  --guide-cool-soft: rgba(2, 132, 199, 0.14);
+  --guide-relax: #ea580c;
+  --guide-relax-soft: rgba(234, 88, 12, 0.14);
+  margin-top: 7px;
+}
+[data-theme="dark"] .offset-guide {
+  --guide-cool: #38bdf8;
+  --guide-cool-soft: rgba(56, 189, 248, 0.18);
+  --guide-relax: #fb923c;
+  --guide-relax-soft: rgba(251, 146, 60, 0.18);
+}
+.offset-guide-bar {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: linear-gradient(90deg, var(--guide-cool-soft) 0%, var(--md-surface-container-highest) 50%, var(--guide-relax-soft) 100%);
+}
+.offset-guide[data-relax-dir="left"] .offset-guide-bar {
+  background: linear-gradient(90deg, var(--guide-relax-soft) 0%, var(--md-surface-container-highest) 50%, var(--guide-cool-soft) 100%);
+}
+.offset-guide-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 0;
+  border-radius: 999px;
+  transition: left 0.14s ease, width 0.14s ease, background-color 0.14s ease;
+}
+.offset-guide[data-state="cool"] .offset-guide-fill {
+  background-color: var(--guide-cool);
+}
+.offset-guide[data-state="relax"] .offset-guide-fill {
+  background-color: var(--guide-relax);
+}
+.offset-guide-mid {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background-color: var(--md-outline);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.offset-guide-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 10.5px;
+  line-height: 1.25;
+}
+.offset-guide-side {
+  color: var(--md-on-surface-variant);
+  opacity: 0.78;
+  font-weight: 500;
+  transition: color 0.14s ease, opacity 0.14s ease;
+}
+.offset-guide-side[data-role="cool"].is-active {
+  color: var(--guide-cool);
+  opacity: 1;
+  font-weight: 700;
+}
+.offset-guide-side[data-role="relax"].is-active {
+  color: var(--guide-relax);
+  opacity: 1;
+  font-weight: 700;
+}
+.offset-guide-state {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+  background-color: var(--md-surface-container-high);
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+.offset-guide[data-state="cool"] .offset-guide-state {
+  color: var(--guide-cool);
+  background-color: var(--guide-cool-soft);
+}
+.offset-guide[data-state="relax"] .offset-guide-state {
+  color: var(--guide-relax);
+  background-color: var(--guide-relax-soft);
 }
 .ctrl-row {
   display: flex;
@@ -2082,6 +2262,7 @@ html[data-theme="dark"] .mode-slider {
 .snackbar {
   left: 50% !important;
   right: auto !important;
+  bottom: calc(90px + var(--safe-bottom)) !important;
   transform: translate(-50%, 14px);
   max-width: min(calc(100% - 32px), 420px);
   width: max-content;

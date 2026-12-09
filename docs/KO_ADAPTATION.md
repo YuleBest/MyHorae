@@ -12,7 +12,7 @@
 |---|---|---|---|
 | **VOOCPHY 电流直控** | `kprobe` (`voocphy_kp`) | `oplus_voocphy_set_fastchg_current` + 动态指令扫描（零硬编码偏移） | 主力控流点：按 `cfg_curve` 极速曲线与每档自带滞回直接设定 `max_curr`/`ap_curr`，低电压非恒压段条件放宽 `full_limit`；Fail-Closed 强制校验 `off_temp` 与 `off_spec`，严守 `min(temp_curr, batt_spec_curr)` |
 | **CGCL 策略表** | `kretprobe` (`cgcl_krp`) | 优先精确符号 `oplus_chg_v2:cgcl_strategy_get_data`；支持多跳 `mov xD, xM` 寄存器追踪 | 兼容无 `voocphy` 或旧策略机型，作为阶梯控流补充 |
-| **PUC 策略表** | `kretprobe` (`puc_krp`) | 优先精确符号 `puc2_strategy_get_data` / `puc_strategy_get_data`；兜底扫描 | 兼容 PPS / UFCS 策略表（按 `cfg_puc_curve` 直控） |
+| **PUC 策略表** | `kretprobe` (`puc_krp`) | 优先精确符号 `puc2_strategy_get_data` / `puc_strategy_get_data`；兜底扫描 | 兼容 PPS / UFCS 策略表（按协议独立走 `cfg_puc_curve` / `cfg_ufcs_curve` 或 FAS 闭环控流） |
 | **Votable 投票器** | `kprobe` (`vote_kp`) | `vote` | 拦截 `LED_ON_VOTER` / `BCC_VOTER` / `SLOW_CHG_VOTER` / `COOL_DOWN (USER_VOTER)`；在安全范围内拦截 `VOOC_DISABLE` (`WARM_FULL_VOTER` / `SHELL_TEMP_VOTER`) 与 `VOOC_NOT_ALLOW` (`WARM_*_VOTER`) |
 | **壳温 & 热区采样** | `kretprobe` (`shell_krp`, `tz_krp`) | `oplus_chglib_get_shell_temp` / `thermal_zone_get_temp` | 实时缓存壳温（无拟合壳温机型与原厂一致回退电池温度）与 AP 主板温，配合 10 秒新鲜度校验的 `vbat` 采样做安全门禁 |
 
@@ -24,8 +24,8 @@
 - **主板温区伪造上限（`ap_max_temp`，默认 `620` = 62.0°C）**：
   - 作用于 `tz_ret()` 的主板热区（`ap_ntc`）读数放行边界：低于该值且在充电中时上报 `35000`（35°C）；**达到或超过该值时停止本次温区伪造、如实向系统上报真实主板温度**。
 - **硬件规格与恒压段红线（不可绕过）**：
-  - `voocphy_pre` 必须同时识别并校验 `temp_curr`（`1..150`）与 `batt_spec_curr`（`0..150`），任一失败直接跳过接管（Fail-Closed）；
-  - `bypass_full_limit` 仅在 `vbat` 有效、采样距今 `< 10s` 且 `vbat < 4300mV` 时生效，进入恒压段或采样过期立即 100% 交回原厂。
+  - `voocphy_pre` 必须同时识别并校验 `temp_curr`（`1..150`）、`batt_spec_curr`（`0..150`）与 `cur_max`，任一失败直接跳过接管（Fail-Closed）；
+  - `bypass_full_limit` 仅在 `vbat` 有效、采样距今 `< 10s` 且 `vbat < 4320mV` 时生效，进入恒压段或采样过期立即 100% 交回原厂。
 
 ---
 
