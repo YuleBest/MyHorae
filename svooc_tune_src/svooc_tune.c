@@ -928,6 +928,11 @@ static int relax_vmargin_mv = 100;
 module_param(relax_vmargin_mv, int, 0644);
 MODULE_PARM_DESC(relax_vmargin_mv, "stop relaxing when vbat exceeds vfull-this margin in mV (default 100, min 30)");
 
+/* 端电压刹车底流护栏 (mA)：刹车允许降流，但绝不把目标压到该值以下形成死锁 */
+static int vbrake_floor_ma = 2000;
+module_param(vbrake_floor_ma, int, 0644);
+MODULE_PARM_DESC(vbrake_floor_ma, "voltage-brake current floor in mA, further clamped by hw cap (default 2000, 0 disables floor)");
+
 /* 阶梯状态快照：供 hw_raw 只读诊断，定位 cap 到底被谁按住的 */
 static atomic_t g_ladder_cur_max = ATOMIC_INIT(0);  /* 本拍读到的原厂 cur_max */
 static atomic_t g_ladder_stock = ATOMIC_INIT(0);    /* 原厂基准值（我们未接管时的值） */
@@ -1015,6 +1020,7 @@ static atomic_t g_cached_soc = ATOMIC_INIT(100);
 static atomic_t g_cached_btemp = ATOMIC_INIT(480);
 static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
 static atomic_t g_cached_fv_max_mv = ATOMIC_INIT(0);
+static atomic64_t g_fv_max_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_design_vfull_mv = ATOMIC_INIT(0);
 static atomic_t g_vbat_valid = ATOMIC_INIT(0);
 static atomic64_t g_vbat_ts_ns = ATOMIC64_INIT(0);
@@ -1091,16 +1097,31 @@ static int g_unplug_ticks;         /* 连续非充电计数（防 SVOOC 握手�
 static int g_bypass_clear_ticks;   /* 红线解除需连续稳定 3 周期防抖 */
 static bool g_had_hard_fault;      /* 标记是否经历过硬故障旁路（防止重置 fas_out_ma 后跳过 3 周期防抖） */
 
-/* 动态获取本机单节等效满电截止电压 (mV)：优先 FV_MAX 投票值 -> VOLTAGE_MAX_DESIGN -> 兜底 4480mV */
+/* 动态获取本机单节等效满电截止电压 (mV)
+ * 三源合成: FV_MAX 投票值(须 120s 内新鲜) / VOLTAGE_MAX_DESIGN|VOLTAGE_MAX / 兜底 4480mV。
+ *
+ * 为什么必须做合成而不是直接取投票值:
+ * FV_MAX 投票钩子是"最后投票者胜出"写入, 而原厂 votable 本身按 MAX 聚合。低电量/
+ * 温补阶段的临时降 CV 投票会永久污染缓存(实测本机 effective=4460 却被写成 4141,
+ * 且不再刷新, 因为投票只在数值变化时才发生)。参考值压低 319mV 后四级刹车门槛整体
+ * 下移, 端电压 4060 即判定越线, 每拍 -300 把电流压到 1300mA 底线(9W)形成死锁。
+ * 故: 投票值只在与 design 取大时参与, 且必须新鲜; design 由 psy 周期刷新更可信。
+ */
 static int get_vfull_mv(void)
 {
 	int fv = atomic_read(&g_cached_fv_max_mv);
+	int dv = atomic_read(&g_design_vfull_mv);
+	u64 ts = (u64)atomic64_read(&g_fv_max_ts_ns);
+	u64 now = ktime_get_boottime_ns();
+	bool fv_ok = (fv >= 4100 && fv <= 4700 && ts != 0 && now >= ts &&
+		      (now - ts) < 120000000000ULL);
 
-	if (fv >= 4100 && fv <= 4700)
+	if (fv_ok && dv >= 4100 && dv <= 4700)
+		return max(fv, dv);
+	if (fv_ok)
 		return fv;
-	fv = atomic_read(&g_design_vfull_mv);
-	if (fv >= 4100 && fv <= 4700)
-		return fv;
+	if (dv >= 4100 && dv <= 4700)
+		return dv;
 	return 4480;
 }
 
@@ -1393,26 +1414,49 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	 * 注意: 此处 vbat 是带载端电压(含 IR 压降), 刹车本质是 IR 感知的电流上限。 */
 	if (vbat > 2500 && atomic_read(&g_vbat_valid)) {
 		int v_full = get_vfull_mv();
+		bool vb = false;
 
 		if (vbat >= v_full - 100) {
 			if (delta > -300)
 				delta = -300;
 			fas_limit_reason = LIMIT_OEM_CV;
 			atomic_inc(&stat_vbrake);
+			vb = true;
 		} else if (vbat >= v_full - 130) {
 			if (delta > -200)
 				delta = -200;
 			if (fas_limit_reason == LIMIT_NONE)
 				fas_limit_reason = LIMIT_OEM_CV;
 			atomic_inc(&stat_vbrake);
+			vb = true;
 		} else if (vbat >= v_full - 160 && delta > 0) {
 			delta = 0;
 			if (fas_limit_reason == LIMIT_NONE)
 				fas_limit_reason = LIMIT_OEM_CV;
 			atomic_inc(&stat_vbrake);
+			vb = true;
 		} else if (vbat >= v_full - 250 && delta > 100) {
 			delta = 100;
 			atomic_inc(&stat_vbrake);
+			vb = true;
+		}
+
+		/* 底流护栏：刹车允许降流，但绝不把目标压到 vbrake_floor_ma 以下。
+		 * 实测脏参考值(4141 vs 真实 4460)下, 刹车每拍 -300 一路顶到 1300mA
+		 * 底线(9W) 且 OEM 允许的 cap=3800 被完全浪费, 形成比振荡更差的死锁。
+		 * 此处只约束"刹车生效时"的行为: 到护栏仅禁止继续加流, 不强制降流。 */
+		if (vb) {
+			int vfloor = min_t(int, hw_cap_ma,
+					   READ_ONCE(vbrake_floor_ma));
+
+			if (vfloor < 0)
+				vfloor = 0;
+			if (fas_out_ma <= vfloor) {
+				if (delta > 0)
+					delta = 0;
+			} else if (delta < vfloor - fas_out_ma) {
+				delta = vfloor - fas_out_ma;
+			}
 		}
 	}
 
@@ -3092,8 +3136,11 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 				fv /= 1000;
 			if (fv > 5500)
 				fv /= 2;
-			if (fv >= 4100 && fv <= 4700)
+			if (fv >= 4100 && fv <= 4700) {
 				atomic_set(&g_cached_fv_max_mv, fv);
+				atomic64_set(&g_fv_max_ts_ns,
+					     (s64)ktime_get_boottime_ns());
+			}
 		}
 		return 0;
 	}
