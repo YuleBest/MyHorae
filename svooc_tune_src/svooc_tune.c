@@ -965,6 +965,16 @@ static int vbrake_p4 = 56;
 module_param(vbrake_p4, int, 0644);
 MODULE_PARM_DESC(vbrake_p4, "voltage-brake band 4 in 0.1% of vfull (default 56)");
 
+/*
+ * 电压刹车的 SOC 门控：低于该值不启用。
+ * CC 阶段大电流下带载端电压因 IR 压降虚高（实测 soc=20% 时 vbat 已达 4330，
+ * 距 FV 4435 仅 105mV），此时用 vbat 比 FV 在物理上不成立，必然误判越线。
+ * 刹车只应在 CV 转点之后、端电压真正代表电池荷电状态时介入。
+ */
+static int vbrake_soc_min = 55;
+module_param(vbrake_soc_min, int, 0644);
+MODULE_PARM_DESC(vbrake_soc_min, "only enable vbrake above this SOC percent (default 55, 0 = always)");
+
 /* 满电截止电压兜底 (mV)：0 = fail-open（三源都不可信时跳过电压刹车，绝不猜值） */
 static int vfull_fallback_mv;
 module_param(vfull_fallback_mv, int, 0644);
@@ -1064,6 +1074,7 @@ static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
 static atomic_t g_cached_fv_max_mv = ATOMIC_INIT(0);
 static atomic64_t g_fv_max_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_design_vfull_mv = ATOMIC_INIT(0);
+static atomic64_t g_design_ts_ns = ATOMIC64_INIT(0);
 /* 自校准：观测到的 OEM 断崖端电压（hw_cap 骤降瞬间的带载 vbat），跨机型不靠猜 */
 static atomic_t g_cliff_vbat_mv = ATOMIC_INIT(0);
 static atomic_t stat_cliff = ATOMIC_INIT(0);
@@ -1150,7 +1161,12 @@ static bool g_had_hard_fault;      /* 标记是否经历过硬故障旁路（防
  * 温补阶段的临时降 CV 投票会永久污染缓存(实测本机 effective=4460 却被写成 4141,
  * 且不再刷新, 因为投票只在数值变化时才发生)。参考值压低 319mV 后四级刹车门槛整体
  * 下移, 端电压 4060 即判定越线, 每拍 -300 把电流压到 1300mA 底线(9W)形成死锁。
- * 故: 投票值只在与 design 取大时参与, 且必须新鲜; design 由 psy 周期刷新更可信。
+ * 故: 投票值只在与 design 取大时参与, 且必须新鲜。
+ *
+ * 但 design 也未必可信: 部分平台把 VOLTAGE_MAX(_DESIGN) 实现为 voltage_now 的别名
+ * (实测 PKB110: 两者同为 4319, voltage_max_design 读空), 采到的其实是当前端电压。
+ * 因此 design 样本在采集侧要求比端电压高出 30mV, 否则丢弃; 且带 120s 新鲜度,
+ * 脏值最多存活一个周期。三源全废时返回 0, 由调用方 fail-open 跳过刹车。
  */
 static int get_vfull_mv(void)
 {
@@ -1158,9 +1174,12 @@ static int get_vfull_mv(void)
 	int dv = atomic_read(&g_design_vfull_mv);
 	u64 ts = (u64)atomic64_read(&g_fv_max_ts_ns);
 	u64 now = ktime_get_boottime_ns();
+	u64 dts = (u64)atomic64_read(&g_design_ts_ns);
 	bool fv_ok = (fv >= 4100 && fv <= 4700 && ts != 0 && now >= ts &&
 		      (now - ts) < 120000000000ULL);
-	bool dv_ok = (dv >= 4100 && dv <= 4700);
+	/* design 同样要求新鲜：被拒的脏样本不会刷新时间戳，最多存活 120s 自动过期 */
+	bool dv_ok = (dv >= 4100 && dv <= 4700 && dts != 0 && now >= dts &&
+		      (now - dts) < 120000000000ULL);
 
 	if (fv_ok && dv_ok)
 		return max(fv, dv);
@@ -1503,7 +1522,8 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		int v_full = get_vfull_mv();
 		bool vb = false;
 
-		if (v_full > 0 && READ_ONCE(vbrake_p1) > 0) {
+		if (v_full > 0 && READ_ONCE(vbrake_p1) > 0 &&
+		    atomic_read(&g_cached_soc) >= clamp(READ_ONCE(vbrake_soc_min), 0, 100)) {
 			int b1 = vfull_band_mv(v_full, READ_ONCE(vbrake_p1));
 			int b2 = vfull_band_mv(v_full, READ_ONCE(vbrake_p2));
 			int b3 = vfull_band_mv(v_full, READ_ONCE(vbrake_p3));
@@ -1735,13 +1755,25 @@ static void psy_poll_fn(struct work_struct *work)
 				if (power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN, &vmax) == 0 ||
 				    power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_MAX, &vmax) == 0) {
 					int dmv = vmax.intval > 100000 ? (vmax.intval / 1000) : vmax.intval;
+					int mv1 = (mv > 5500) ? (mv / 2) : mv;
 
 					if (dmv > 5500) {
 						design_dual = true;
 						dmv /= 2;
 					}
-					if (dmv >= 4100 && dmv <= 4700)
+					/*
+					 * 静态满电截止电压必然高于当前带载端电压。若两者几乎相等，
+					 * 说明该 psy 把 VOLTAGE_MAX(_DESIGN) 实现成了 voltage_now 的别名
+					 * （实测 PKB110: voltage_max == voltage_now == 4319，真实 FV=4435，
+					 * 且 voltage_max_design 读空才会走到 || 的第二个条件）。
+					 * 这种样本一旦入库，vfull 就贴着 vbat 移动，四级刹车每拍都判越线，
+					 * 实测把 30W 稳定充电打成 9W<->31W 振荡。故要求至少高出 30mV。
+					 */
+					if (dmv >= 4100 && dmv <= 4700 &&
+					    !(mv1 >= 2500 && mv1 <= 5000 && dmv < mv1 + 30)) {
 						atomic_set(&g_design_vfull_mv, dmv);
+						atomic64_set(&g_design_ts_ns, (s64)now_ns);
+					}
 				}
 				if (mv > 5500) {
 					atomic_set(&g_is_dual_cell, 1);
@@ -2334,7 +2366,8 @@ static int hw_raw_get(char *buf, const struct kernel_param *kp)
 			 "cur_max=%d stock=%d ours=%d target=%d cap=%d "
 			 "full_lim=%d temp_curr=%d spec_curr=%d "
 			 "vfull=%d vbat=%d soc=%d relax=%d step=%d raise=%d restore=%d vbrake=%d "
-			 "cliff=%d ncliff=%d band=%d,%d,%d,%d floor=%d/%d hwmax=%d fb=%d\n",
+			 "cliff=%d ncliff=%d band=%d,%d,%d,%d floor=%d/%d hwmax=%d fb=%d "
+			 "fv=%d dv=%d socmin=%d\n",
 			 atomic_read(&g_ladder_cur_max), atomic_read(&g_ladder_stock),
 			 atomic_read(&g_ladder_ours), atomic_read(&g_ladder_target),
 			 atomic_read(&g_ladder_cap),
@@ -2349,7 +2382,9 @@ static int hw_raw_get(char *buf, const struct kernel_param *kp)
 			 READ_ONCE(vbrake_p1), READ_ONCE(vbrake_p2),
 			 READ_ONCE(vbrake_p3), READ_ONCE(vbrake_p4),
 			 READ_ONCE(vbrake_floor_ma), READ_ONCE(vbrake_floor_pct),
-			 hw_cap_ceiling_100(), READ_ONCE(vfull_fallback_mv));
+			 hw_cap_ceiling_100(), READ_ONCE(vfull_fallback_mv),
+			 atomic_read(&g_cached_fv_max_mv), atomic_read(&g_design_vfull_mv),
+			 READ_ONCE(vbrake_soc_min));
 }
 
 static const struct kernel_param_ops hw_raw_ops = { .get = hw_raw_get };
