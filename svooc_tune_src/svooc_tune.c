@@ -1071,6 +1071,17 @@ static atomic_t g_puc_proto = ATOMIC_INIT(PUC_PROTO_NONE);
 static atomic_t g_cached_soc = ATOMIC_INIT(100);
 static atomic_t g_cached_btemp = ATOMIC_INIT(480);
 static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
+/*
+ * 电池端满电截止电压的合法区间 (mV)。
+ * 上限必须紧扣单节锂电的真实 CV 目标上限(4.4V/4.45V 平台 + 少量温补余量)，
+ * 不能放到 4700：实测本机投票源会投出 4630，若上限 4700 则被当作合法值接受，
+ * 而 4630 是带线损/CP 补偿的上层目标，不是电池端 CV——拿它去比 vbat 会把
+ * 门槛整体抬高 195mV，刹车退化成只走最松的第四档，等于失效。
+ * 下限 4100 用于挡住"临时降 CV"投出的 4141 这类偏低估。
+ */
+#define FV_SANE_MIN_MV 4100
+#define FV_SANE_MAX_MV 4500
+
 static atomic_t g_cached_fv_max_mv = ATOMIC_INIT(0);
 static atomic64_t g_fv_max_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_design_vfull_mv = ATOMIC_INIT(0);
@@ -1178,12 +1189,13 @@ static int get_vfull_mv(void)
 	 * fv 不做时间过期：FV_MAX 是设备的静态属性，而投票只在数值变化时才写入，
 	 * 数值一旦稳定就再也不刷新时间戳。实测 4435 稳定后 120s 即被判过期，
 	 * vfull 归 0 导致刹车整块 fail-open（参数开着、参考值也对，却完全不动作）。
-	 * 脏值防护改由「范围校验 + 写入侧单调取大」承担：污染方向恒为临时降 CV
-	 * （实测把 4460 写成 4141），取大即可抑制。
+	 * 脏值防护由两侧共同承担：
+	 *   向下污染（临时降 CV，实测把 4460 写成 4141）→ 写入侧单调取大挡住；
+	 *   向上污染（上层补偿目标，实测投出 4630）→ FV_SANE_MAX_MV 区间挡住。
 	 */
-	bool fv_ok = (fv >= 4100 && fv <= 4700);
+	bool fv_ok = (fv >= FV_SANE_MIN_MV && fv <= FV_SANE_MAX_MV);
 	/* design 同样要求新鲜：被拒的脏样本不会刷新时间戳，最多存活 120s 自动过期 */
-	bool dv_ok = (dv >= 4100 && dv <= 4700 && dts != 0 && now >= dts &&
+	bool dv_ok = (dv >= FV_SANE_MIN_MV && dv <= FV_SANE_MAX_MV && dts != 0 && now >= dts &&
 		      (now - dts) < 120000000000ULL);
 
 	if (fv_ok && dv_ok)
@@ -1774,7 +1786,7 @@ static void psy_poll_fn(struct work_struct *work)
 					 * 这种样本一旦入库，vfull 就贴着 vbat 移动，四级刹车每拍都判越线，
 					 * 实测把 30W 稳定充电打成 9W<->31W 振荡。故要求至少高出 30mV。
 					 */
-					if (dmv >= 4100 && dmv <= 4700 &&
+					if (dmv >= FV_SANE_MIN_MV && dmv <= FV_SANE_MAX_MV &&
 					    !(mv1 >= 2500 && mv1 <= 5000 && dmv < mv1 + 30)) {
 						atomic_set(&g_design_vfull_mv, dmv);
 						atomic64_set(&g_design_ts_ns, (s64)now_ns);
@@ -3324,7 +3336,7 @@ static int vote_pre(struct kprobe *p, struct pt_regs *regs)
 				fv /= 1000;
 			if (fv > 5500)
 				fv /= 2;
-			if (fv >= 4100 && fv <= 4700) {
+			if (fv >= FV_SANE_MIN_MV && fv <= FV_SANE_MAX_MV) {
 				/* 单调取大：临时降 CV 的投票不得覆盖已学到的真实 FV */
 				if (fv > atomic_read(&g_cached_fv_max_mv))
 					atomic_set(&g_cached_fv_max_mv, fv);
