@@ -939,6 +939,7 @@ static atomic_t g_ladder_tempc = ATOMIC_INIT(0);    /* temp_curr 原始值 */
 static atomic_t g_ladder_specc = ATOMIC_INIT(0);    /* spec_curr 原始值 */
 static atomic_t stat_ladder_raise = ATOMIC_INIT(0);
 static atomic_t stat_ladder_restore = ATOMIC_INIT(0);
+static atomic_t stat_vbrake = ATOMIC_INIT(0);
 
 static int ctrl_mode = 1;
 module_param(ctrl_mode, int, 0644);
@@ -1296,8 +1297,11 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		   (!ap_fresh || ch_ap.slope_d10_per_min <= 4)) {
 		fas_ext_heat = EXT_HEAT_ENV;
 	} else if (fas_ext_heat != EXT_HEAT_NONE &&
-		   ch_batt.slope_d10_per_min <= 3 &&
-		   (!ap_fresh || ch_ap.slope_d10_per_min <= 3)) {
+		   ((ch_batt.slope_d10_per_min <= 3 &&
+		     (!ap_fresh || ch_ap.slope_d10_per_min <= 3)) ||
+		    /* 温度已回落到进入阈值 (tgt-5) 以下 3°C 以上：说明外热已不存在，
+		     * 此时若仍要求斜率<=3 才能解锁，会在电流被压死、温升停滞的状态下永久锁死 */
+		    btemp < tgt_batt - 8)) {
 		fas_ext_heat = EXT_HEAT_NONE;
 	}
 
@@ -1379,6 +1383,36 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 			fas_limit_reason = LIMIT_EXT_HEAT;
 		} else if (delta > 100) {
 			delta = 100;
+		}
+	}
+
+	/* 6b. 端电压余量刹车（恢复 1937029 移除的 v_full 四级渐进刹车）
+	 * 实测 PKB110 80W: 模块把端电压推到 FV_MAX-90mV 时 OEM 立即硬砍到 2W,
+	 * 形成 0<->44W 极限环。四级回落让电流在撞上 OEM 断崖之前先自己退下来,
+	 * 用可控的小幅降流换取功率连续性, 平均功率反而更高。
+	 * 注意: 此处 vbat 是带载端电压(含 IR 压降), 刹车本质是 IR 感知的电流上限。 */
+	if (vbat > 2500 && atomic_read(&g_vbat_valid)) {
+		int v_full = get_vfull_mv();
+
+		if (vbat >= v_full - 100) {
+			if (delta > -300)
+				delta = -300;
+			fas_limit_reason = LIMIT_OEM_CV;
+			atomic_inc(&stat_vbrake);
+		} else if (vbat >= v_full - 130) {
+			if (delta > -200)
+				delta = -200;
+			if (fas_limit_reason == LIMIT_NONE)
+				fas_limit_reason = LIMIT_OEM_CV;
+			atomic_inc(&stat_vbrake);
+		} else if (vbat >= v_full - 160 && delta > 0) {
+			delta = 0;
+			if (fas_limit_reason == LIMIT_NONE)
+				fas_limit_reason = LIMIT_OEM_CV;
+			atomic_inc(&stat_vbrake);
+		} else if (vbat >= v_full - 250 && delta > 100) {
+			delta = 100;
+			atomic_inc(&stat_vbrake);
 		}
 	}
 
@@ -2120,7 +2154,7 @@ static int hw_raw_get(char *buf, const struct kernel_param *kp)
 	return scnprintf(buf, PAGE_SIZE,
 			 "cur_max=%d stock=%d ours=%d target=%d cap=%d "
 			 "full_lim=%d temp_curr=%d spec_curr=%d "
-			 "vfull=%d vbat=%d soc=%d relax=%d step=%d raise=%d restore=%d\n",
+			 "vfull=%d vbat=%d soc=%d relax=%d step=%d raise=%d restore=%d vbrake=%d\n",
 			 atomic_read(&g_ladder_cur_max), atomic_read(&g_ladder_stock),
 			 atomic_read(&g_ladder_ours), atomic_read(&g_ladder_target),
 			 atomic_read(&g_ladder_cap),
@@ -2129,7 +2163,8 @@ static int hw_raw_get(char *buf, const struct kernel_param *kp)
 			 get_vfull_mv(), atomic_read(&g_cached_vbat),
 			 atomic_read(&g_cached_soc),
 			 READ_ONCE(relax_cur_max) ? 1 : 0, READ_ONCE(relax_step),
-			 atomic_read(&stat_ladder_raise), atomic_read(&stat_ladder_restore));
+			 atomic_read(&stat_ladder_raise), atomic_read(&stat_ladder_restore),
+			 atomic_read(&stat_vbrake));
 }
 
 static const struct kernel_param_ops hw_raw_ops = { .get = hw_raw_get };
