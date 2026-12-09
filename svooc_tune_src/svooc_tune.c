@@ -906,6 +906,40 @@ static bool bypass_full_limit = true;
 module_param(bypass_full_limit, bool, 0644);
 MODULE_PARM_DESC(bypass_full_limit, "conditionally relax voocphy full_limit when vbat < 4320mV and below redlines (default 1)");
 
+/*
+ * 原厂电压阶梯 (chip->off_max / fastchg_curv2) 向上放行。
+ * 9a18ac0 曾彻底删除该路径以规避 68% 高内阻电芯 OVP，代价是阶梯一旦被 IR 压降
+ * 打到低档便形成单向棘轮、永不自恢复（实测 52W -> 3.6A 后长时间锁死）。
+ * 此处以三重门限 + 对称回落重建，默认关闭，需显式开启。
+ */
+static bool relax_cur_max;
+module_param(relax_cur_max, bool, 0644);
+MODULE_PARM_DESC(relax_cur_max, "allow raising stock voltage-ladder cur_max in low-SOC CC phase (default 0)");
+
+static int relax_step = 5;
+module_param(relax_step, int, 0644);
+MODULE_PARM_DESC(relax_step, "max ladder relaxation per poll in 0.1A units (0..50, default 5 = 0.5A)");
+
+static int relax_soc_max = 50;
+module_param(relax_soc_max, int, 0644);
+MODULE_PARM_DESC(relax_soc_max, "upper SOC bound for ladder relaxation in percent (default 50)");
+
+static int relax_vmargin_mv = 100;
+module_param(relax_vmargin_mv, int, 0644);
+MODULE_PARM_DESC(relax_vmargin_mv, "stop relaxing when vbat exceeds vfull-this margin in mV (default 100, min 30)");
+
+/* 阶梯状态快照：供 hw_raw 只读诊断，定位 cap 到底被谁按住的 */
+static atomic_t g_ladder_cur_max = ATOMIC_INIT(0);  /* 本拍读到的原厂 cur_max */
+static atomic_t g_ladder_stock = ATOMIC_INIT(0);    /* 原厂基准值（我们未接管时的值） */
+static atomic_t g_ladder_ours = ATOMIC_INIT(0);     /* 我们上次写入的值，0 = 未接管 */
+static atomic_t g_ladder_target = ATOMIC_INIT(0);   /* 本拍目标值 (0.1A) */
+static atomic_t g_ladder_cap = ATOMIC_INIT(0);      /* 本拍 hw_cap (0.1A) */
+static atomic_t g_ladder_full = ATOMIC_INIT(0);     /* full_limit 原始值 */
+static atomic_t g_ladder_tempc = ATOMIC_INIT(0);    /* temp_curr 原始值 */
+static atomic_t g_ladder_specc = ATOMIC_INIT(0);    /* spec_curr 原始值 */
+static atomic_t stat_ladder_raise = ATOMIC_INIT(0);
+static atomic_t stat_ladder_restore = ATOMIC_INIT(0);
+
 static int ctrl_mode = 1;
 module_param(ctrl_mode, int, 0644);
 MODULE_PARM_DESC(ctrl_mode, "0 = probing power-first mode, 1 = FAS thermal-first closed-loop control (default 1)");
@@ -2076,6 +2110,31 @@ static int fas_diag_get(char *buf, const struct kernel_param *kp)
 
 static const struct kernel_param_ops fas_diag_ops = { .get = fas_diag_get };
 module_param_cb(fas_diag, &fas_diag_ops, NULL, 0444);
+
+/*
+ * hw_raw: 只读诊断快照，直接暴露原厂仲裁链上的四个原始限值，
+ * 用于判定 hw_cap 究竟被 cur_max / full_lim / temp_curr / spec_curr 中的哪一个按住。
+ */
+static int hw_raw_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, PAGE_SIZE,
+			 "cur_max=%d stock=%d ours=%d target=%d cap=%d "
+			 "full_lim=%d temp_curr=%d spec_curr=%d "
+			 "vfull=%d vbat=%d soc=%d relax=%d step=%d raise=%d restore=%d\n",
+			 atomic_read(&g_ladder_cur_max), atomic_read(&g_ladder_stock),
+			 atomic_read(&g_ladder_ours), atomic_read(&g_ladder_target),
+			 atomic_read(&g_ladder_cap),
+			 atomic_read(&g_ladder_full), atomic_read(&g_ladder_tempc),
+			 atomic_read(&g_ladder_specc),
+			 get_vfull_mv(), atomic_read(&g_cached_vbat),
+			 atomic_read(&g_cached_soc),
+			 READ_ONCE(relax_cur_max) ? 1 : 0, READ_ONCE(relax_step),
+			 atomic_read(&stat_ladder_raise), atomic_read(&stat_ladder_restore));
+}
+
+static const struct kernel_param_ops hw_raw_ops = { .get = hw_raw_get };
+module_param_cb(hw_raw, &hw_raw_ops, NULL, 0444);
+MODULE_PARM_DESC(hw_raw, "read: raw voocphy arbitration values (cur_max/full_lim/temp_curr/spec_curr)");
 MODULE_PARM_DESC(fas_diag, "read: human-readable FAS diagnostic snapshot");
 
 /* ============================================================================
@@ -2532,10 +2591,30 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		return 0;
 
 	/*
-	 * 严守原厂电压阶梯 cur_max (chip->off_max / fastchg_curv2)，绝不覆写 off_max：
+	 * 阶梯所有权跟踪：区分"原厂自己改了档"与"我们写入的值"。
+	 * 原厂若覆盖了我们的写入，立即放弃接管并同步基准，避免与其反复拉锯。
+	 */
+	{
+		int ours = atomic_read(&g_ladder_ours);
+
+		atomic_set(&g_ladder_cur_max, (int)cur_max);
+		atomic_set(&g_ladder_tempc, (int)temp_curr);
+		atomic_set(&g_ladder_specc, (int)spec_curr);
+		if (ours != 0 && (int)cur_max != ours) {
+			atomic_set(&g_ladder_ours, 0);
+			atomic_set(&g_ladder_stock, (int)cur_max);
+		} else if (ours == 0) {
+			atomic_set(&g_ladder_stock, (int)cur_max);
+		}
+	}
+
+	/*
+	 * 严守原厂电压阶梯 cur_max (chip->off_max / fastchg_curv2)，默认绝不覆写 off_max：
 	 * - 向下覆写 off_max 会形成自锁棘轮（降温后永不恢复）；
 	 * - 向上抬高 off_max 会绕过原厂电压/内阻阶梯，实测在 68% 电量高内阻电芯上会瞬间把 gauge_vbatt 顶到 4528mV 触发硬件断充归 0W！
 	 * 控流目标统一写入 chip->off_ap，由原厂 min(off_max, off_ap, temp_curr, spec_curr, full_limit) 仲裁。
+	 * 例外：relax_cur_max=1 时，仅在低 SOC 恒流段按 relax_step 限速向上放行，
+	 * 并在离开安全区后立即写回原厂基准值（见 off_ap 写入后的对称回落逻辑）。
 	 */
 	{
 		bool cc_safe = false;
@@ -2550,17 +2629,33 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		hw_cap_100 = (int)temp_curr;
 		if (spec_curr > 0 && (int)spec_curr < hw_cap_100)
 			hw_cap_100 = (int)spec_curr;
-		if (cur_max > 0 && cur_max <= 150 && (int)cur_max < hw_cap_100)
-			hw_cap_100 = (int)cur_max;
+		if (cur_max > 0 && cur_max <= 150 && (int)cur_max < hw_cap_100) {
+			/*
+			 * 默认严格采纳原厂阶梯（9a18ac0 行为）。
+			 * 仅在 relax_cur_max=1 且同时满足低 SOC / 电压余量时，才让 cur_max
+			 * 退出硬上限，交由下方按 relax_step 限速放行逻辑接管；
+			 * 否则 target_100 会被 hw_cap 夹住，放行分支永不触发。
+			 */
+			bool allow_raise = READ_ONCE(relax_cur_max) && cc_safe &&
+					   soc < clamp(READ_ONCE(relax_soc_max), 0, 90) &&
+					   atomic_read(&g_vbat_valid) &&
+					   vbat < get_vfull_mv() -
+						  clamp(READ_ONCE(relax_vmargin_mv), 30, 300);
+
+			if (!allow_raise)
+				hw_cap_100 = (int)cur_max;
+		}
 		/* 联动原厂 FCL 实时过压限流 (full_lim > 15)：直接纳入上限，零硬编码适配各机型电荷泵压降 */
 		if (g_voocphy.off_full >= 0 &&
 		    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
 		    full_lim > 15 && full_lim <= 150 && (int)full_lim < hw_cap_100)
 			hw_cap_100 = (int)full_lim;
+		atomic_set(&g_ladder_full, (int)full_lim);
 		if (hw_cap_100 < 5)
 			return 0;
 		if (hw_cap_100 > 120)
 			hw_cap_100 = 120;
+		atomic_set(&g_ladder_cap, hw_cap_100);
 
 		tune_lock(&flags);
 		if (g_active_cfg.stop_soc < 100) {
@@ -2626,6 +2721,44 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		atomic_inc(&stat_calls);
 
 		WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_ap), (u32)target_100);
+		atomic_set(&g_ladder_target, target_100);
+
+		/*
+		 * 原厂电压阶梯向上放行 + 对称回落（默认关闭）。
+		 * 四重门限共同防止 9a18ac0 描述的 OVP 归零：
+		 *   1. 仅在低 SOC 恒流段（soc < relax_soc_max）
+		 *   2. 每拍抬升不超过 relax_step，避免端电压阶跃冲顶
+		 *   3. 端电压逼近 vfull - relax_vmargin_mv 即停止抬升
+		 *   4. 一旦离开安全区，立即写回原厂基准值，杜绝高位残留
+		 */
+		{
+			int ours = atomic_read(&g_ladder_ours);
+			int stock = atomic_read(&g_ladder_stock);
+			int step = clamp(READ_ONCE(relax_step), 0, 50);
+			int soc_max = clamp(READ_ONCE(relax_soc_max), 0, 90);
+			int vmargin = clamp(READ_ONCE(relax_vmargin_mv), 30, 300);
+			bool safe = cc_safe && soc < soc_max && stock > 0 && step > 0 &&
+				    atomic_read(&g_vbat_valid) &&
+				    vbat < get_vfull_mv() - vmargin;
+
+			if (READ_ONCE(relax_cur_max) && safe &&
+			    (int)cur_max < (int)target_100) {
+				int base = ours ? ours : (int)cur_max;
+				int next = min_t(int, (int)target_100, base + step);
+
+				if (next > (int)cur_max) {
+					WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_max),
+						   (u32)next);
+					atomic_set(&g_ladder_ours, next);
+					atomic_inc(&stat_ladder_raise);
+				}
+			} else if (ours != 0) {
+				WRITE_ONCE(*(u32 *)(chip + (unsigned long)g_voocphy.off_max),
+					   (u32)stock);
+				atomic_set(&g_ladder_ours, 0);
+				atomic_inc(&stat_ladder_restore);
+			}
+		}
 
 		/* 仅解除原厂异常 6W 锁流 (full_lim <= 15，且原厂电压阶梯 cur_max > 15 处于低电量区)；绝不覆写正常 FCL 过压限流 */
 		if (cc_safe && g_voocphy.off_full >= 0 && READ_ONCE(bypass_full_limit) &&
