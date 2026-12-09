@@ -928,10 +928,52 @@ static int relax_vmargin_mv = 100;
 module_param(relax_vmargin_mv, int, 0644);
 MODULE_PARM_DESC(relax_vmargin_mv, "stop relaxing when vbat exceeds vfull-this margin in mV (default 100, min 30)");
 
-/* 端电压刹车底流护栏 (mA)：刹车允许降流，但绝不把目标压到该值以下形成死锁 */
-static int vbrake_floor_ma = 2000;
+/*
+ * 端电压刹车底流护栏（跨机型）：
+ * 优先使用 hw_cap 的比例 (vbrake_floor_pct)，因为绝对 mA 值在不同功率档位
+ * 机型上语义完全不同（2A 在 33W 机型上已近满载，在 100W 机型上形同虚设）。
+ * vbrake_floor_ma > 0 时按绝对值处理，保留旧行为与手动覆盖能力。
+ */
+static int vbrake_floor_ma;
 module_param(vbrake_floor_ma, int, 0644);
-MODULE_PARM_DESC(vbrake_floor_ma, "voltage-brake current floor in mA, further clamped by hw cap (default 2000, 0 disables floor)");
+MODULE_PARM_DESC(vbrake_floor_ma, "absolute voltage-brake current floor in mA (0 = use vbrake_floor_pct, default 0)");
+
+static int vbrake_floor_pct = 30;
+module_param(vbrake_floor_pct, int, 0644);
+MODULE_PARM_DESC(vbrake_floor_pct, "voltage-brake floor as percent of hw cap (default 30, 0 disables floor)");
+
+/*
+ * 四级电压刹车余量，单位 0.1%（相对满电截止电压），而非绝对 mV。
+ * 跨机型：不同平台 FV(4.2/4.35/4.4/4.45V) 与电荷泵压降差异大，绝对阈值必然失配。
+ * 默认值由 PKB110 实测反推并取整：100/130/160/250 mV over FV=4460mV
+ *   -> 2.2% / 2.9% / 3.6% / 5.6%。
+ * vbrake_p1 = 0 完全禁用电压刹车（fail-open，仍保留温度闭环）。
+ */
+static int vbrake_p1 = 22;
+module_param(vbrake_p1, int, 0644);
+MODULE_PARM_DESC(vbrake_p1, "voltage-brake band 1 in 0.1% of vfull (default 22 = 2.2%, 0 disables vbrake)");
+
+static int vbrake_p2 = 29;
+module_param(vbrake_p2, int, 0644);
+MODULE_PARM_DESC(vbrake_p2, "voltage-brake band 2 in 0.1% of vfull (default 29)");
+
+static int vbrake_p3 = 36;
+module_param(vbrake_p3, int, 0644);
+MODULE_PARM_DESC(vbrake_p3, "voltage-brake band 3 in 0.1% of vfull (default 36)");
+
+static int vbrake_p4 = 56;
+module_param(vbrake_p4, int, 0644);
+MODULE_PARM_DESC(vbrake_p4, "voltage-brake band 4 in 0.1% of vfull (default 56)");
+
+/* 满电截止电压兜底 (mV)：0 = fail-open（三源都不可信时跳过电压刹车，绝不猜值） */
+static int vfull_fallback_mv;
+module_param(vfull_fallback_mv, int, 0644);
+MODULE_PARM_DESC(vfull_fallback_mv, "last-resort vfull in mV when all sources are stale (0 = fail-open, skip vbrake)");
+
+/* hw_cap 上限 (A)：0 = 自动（探测策略表 max_level，兜底 25A），非 0 强制覆盖 */
+static int hw_cap_max_a;
+module_param(hw_cap_max_a, int, 0644);
+MODULE_PARM_DESC(hw_cap_max_a, "hard ceiling for hw cap in A (0 = auto from strategy max_level, fallback 25A)");
 
 /* 阶梯状态快照：供 hw_raw 只读诊断，定位 cap 到底被谁按住的 */
 static atomic_t g_ladder_cur_max = ATOMIC_INIT(0);  /* 本拍读到的原厂 cur_max */
@@ -1022,6 +1064,9 @@ static atomic_t g_cached_vbat = ATOMIC_INIT(4500);
 static atomic_t g_cached_fv_max_mv = ATOMIC_INIT(0);
 static atomic64_t g_fv_max_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_design_vfull_mv = ATOMIC_INIT(0);
+/* 自校准：观测到的 OEM 断崖端电压（hw_cap 骤降瞬间的带载 vbat），跨机型不靠猜 */
+static atomic_t g_cliff_vbat_mv = ATOMIC_INIT(0);
+static atomic_t stat_cliff = ATOMIC_INIT(0);
 static atomic_t g_vbat_valid = ATOMIC_INIT(0);
 static atomic64_t g_vbat_ts_ns = ATOMIC64_INIT(0);
 static atomic_t g_cached_shell_temp = ATOMIC_INIT(0);
@@ -1097,8 +1142,8 @@ static int g_unplug_ticks;         /* 连续非充电计数（防 SVOOC 握手�
 static int g_bypass_clear_ticks;   /* 红线解除需连续稳定 3 周期防抖 */
 static bool g_had_hard_fault;      /* 标记是否经历过硬故障旁路（防止重置 fas_out_ma 后跳过 3 周期防抖） */
 
-/* 动态获取本机单节等效满电截止电压 (mV)
- * 三源合成: FV_MAX 投票值(须 120s 内新鲜) / VOLTAGE_MAX_DESIGN|VOLTAGE_MAX / 兜底 4480mV。
+/* 动态获取本机单节等效满电截止电压 (mV)，返回 0 表示不可信（调用方须 fail-open）
+ * 三源合成: FV_MAX 投票值(须 120s 内新鲜) / VOLTAGE_MAX_DESIGN|VOLTAGE_MAX / 可选兜底。
  *
  * 为什么必须做合成而不是直接取投票值:
  * FV_MAX 投票钩子是"最后投票者胜出"写入, 而原厂 votable 本身按 MAX 聚合。低电量/
@@ -1115,15 +1160,50 @@ static int get_vfull_mv(void)
 	u64 now = ktime_get_boottime_ns();
 	bool fv_ok = (fv >= 4100 && fv <= 4700 && ts != 0 && now >= ts &&
 		      (now - ts) < 120000000000ULL);
+	bool dv_ok = (dv >= 4100 && dv <= 4700);
 
-	if (fv_ok && dv >= 4100 && dv <= 4700)
+	if (fv_ok && dv_ok)
 		return max(fv, dv);
 	if (fv_ok)
 		return fv;
-	if (dv >= 4100 && dv <= 4700)
+	if (dv_ok)
 		return dv;
-	return 4480;
+	/*
+	 * 三源全部不可信：默认返回 0 = fail-open，由调用方跳过电压刹车。
+	 * 绝不在此猜一个常数（旧版硬编码 4480mV）——跨机型猜错的后果不是少一层
+	 * 保护，而是参考值污染：四级门槛整体平移，端电压一动就判越线，形成死锁。
+	 * 只有用户显式设置 vfull_fallback_mv 时才使用固定值。
+	 */
+	{
+		int fb = READ_ONCE(vfull_fallback_mv);
+
+		return (fb >= 3000 && fb <= 5000) ? fb : 0;
+	}
 }
+
+/* 刹车余量换算：0.1% 相对 FV -> 等效 mV，夹紧到 [20, 1000] 防噪声误触与比例失真 */
+static int vfull_band_mv(int v_full, int pct_d10)
+{
+	int mv;
+
+	if (v_full <= 0 || pct_d10 <= 0)
+		return 0;
+	mv = (v_full * pct_d10) / 1000;
+	return clamp(mv, 20, 1000);
+}
+
+/* hw_cap 上限（0.1A 单位）：参数覆盖 > 策略表探测值 > 25A 兜底。不写死 12A，避免高功率机型被截断 */
+static int hw_cap_ceiling_100(void)
+{
+	int a = READ_ONCE(hw_cap_max_a);
+
+	if (a > 0)
+		return clamp(a * 10, 20, 500);
+	if (g_cgcl.bounds.ready && g_cgcl.bounds.max_level >= 20)
+		return clamp(g_cgcl.bounds.max_level, 20, 500);
+	return 250;
+}
+
 
 /* 读取 15s 内新鲜的拟合壳温，超时返回 0（自动回退为电芯单回路，避免陈旧壳温误导） */
 static int get_fresh_shell_temp(u64 now_ns)
@@ -1265,7 +1345,7 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	u64 ap_ts, dwell_ns, warm_dwell_ns;
 	bool cold_zone, ap_guard = false;
 
-	hw_cap_ma = clamp(hw_cap_100, 5, 120) * 100;
+	hw_cap_ma = clamp(hw_cap_100, 5, hw_cap_ceiling_100()) * 100;
 	if (fas_out_ma <= 0) {
 		int ieq_lo = min(2200, hw_cap_ma);
 
@@ -1407,48 +1487,84 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 		}
 	}
 
-	/* 6b. 端电压余量刹车（恢复 1937029 移除的 v_full 四级渐进刹车）
+	/* 6b. 端电压余量刹车（跨机型：余量按 FV 百分比缩放，而非绝对 mV）
 	 * 实测 PKB110 80W: 模块把端电压推到 FV_MAX-90mV 时 OEM 立即硬砍到 2W,
 	 * 形成 0<->44W 极限环。四级回落让电流在撞上 OEM 断崖之前先自己退下来,
 	 * 用可控的小幅降流换取功率连续性, 平均功率反而更高。
-	 * 注意: 此处 vbat 是带载端电压(含 IR 压降), 刹车本质是 IR 感知的电流上限。 */
+	 * 注意: 此处 vbat 是带载端电压(含 IR 压降), 刹车本质是 IR 感知的电流上限。
+	 *
+	 * 跨机型三点:
+	 * 1. 余量 = FV * pct (vbrake_p*)，绝对 mV 会随 FV/压降差异整体失配；
+	 * 2. vfull 不可信时整块 fail-open，绝不猜常数；
+	 * 3. 若已观测到本机 OEM 断崖 (g_cliff_vbat_mv)，第一档提前收窄到断崖下方，
+	 *    该点是本机实测而非机型常量，换机后自动重新学习。
+	 */
 	if (vbat > 2500 && atomic_read(&g_vbat_valid)) {
 		int v_full = get_vfull_mv();
 		bool vb = false;
 
-		if (vbat >= v_full - 100) {
-			if (delta > -300)
-				delta = -300;
-			fas_limit_reason = LIMIT_OEM_CV;
-			atomic_inc(&stat_vbrake);
-			vb = true;
-		} else if (vbat >= v_full - 130) {
-			if (delta > -200)
-				delta = -200;
-			if (fas_limit_reason == LIMIT_NONE)
+		if (v_full > 0 && READ_ONCE(vbrake_p1) > 0) {
+			int b1 = vfull_band_mv(v_full, READ_ONCE(vbrake_p1));
+			int b2 = vfull_band_mv(v_full, READ_ONCE(vbrake_p2));
+			int b3 = vfull_band_mv(v_full, READ_ONCE(vbrake_p3));
+			int b4 = vfull_band_mv(v_full, READ_ONCE(vbrake_p4));
+			int cliff = atomic_read(&g_cliff_vbat_mv);
+
+			/* 强制单调：用户把比例改成非单调时，低档位不至于被高档位遮蔽 */
+			b2 = max(b2, b1);
+			b3 = max(b3, b2);
+			b4 = max(b4, b3);
+
+			/* 自校准收窄：断崖下方留 20mV，且不深于最松档（脏样本不得导致死锁） */
+			if (cliff > 3000 && cliff < v_full) {
+				int cm = v_full - cliff + 20;
+
+				b1 = clamp(cm, b1, b4);
+			}
+
+			if (vbat >= v_full - b1) {
+				if (delta > -300)
+					delta = -300;
 				fas_limit_reason = LIMIT_OEM_CV;
-			atomic_inc(&stat_vbrake);
-			vb = true;
-		} else if (vbat >= v_full - 160 && delta > 0) {
-			delta = 0;
-			if (fas_limit_reason == LIMIT_NONE)
-				fas_limit_reason = LIMIT_OEM_CV;
-			atomic_inc(&stat_vbrake);
-			vb = true;
-		} else if (vbat >= v_full - 250 && delta > 100) {
-			delta = 100;
-			atomic_inc(&stat_vbrake);
-			vb = true;
+				atomic_inc(&stat_vbrake);
+				vb = true;
+			} else if (vbat >= v_full - b2) {
+				if (delta > -200)
+					delta = -200;
+				if (fas_limit_reason == LIMIT_NONE)
+					fas_limit_reason = LIMIT_OEM_CV;
+				atomic_inc(&stat_vbrake);
+				vb = true;
+			} else if (vbat >= v_full - b3 && delta > 0) {
+				delta = 0;
+				if (fas_limit_reason == LIMIT_NONE)
+					fas_limit_reason = LIMIT_OEM_CV;
+				atomic_inc(&stat_vbrake);
+				vb = true;
+			} else if (vbat >= v_full - b4 && delta > 100) {
+				delta = 100;
+				atomic_inc(&stat_vbrake);
+				vb = true;
+			}
 		}
 
-		/* 底流护栏：刹车允许降流，但绝不把目标压到 vbrake_floor_ma 以下。
+		/* 底流护栏：刹车允许降流，但绝不把目标压到地板以下。
 		 * 实测脏参考值(4141 vs 真实 4460)下, 刹车每拍 -300 一路顶到 1300mA
 		 * 底线(9W) 且 OEM 允许的 cap=3800 被完全浪费, 形成比振荡更差的死锁。
-		 * 此处只约束"刹车生效时"的行为: 到护栏仅禁止继续加流, 不强制降流。 */
+		 * 此处只约束"刹车生效时"的行为: 到护栏仅禁止继续加流, 不强制降流。
+		 * 地板默认取 hw_cap 的 30%（跨机型），vbrake_floor_ma>0 时才用绝对值。 */
 		if (vb) {
-			int vfloor = min_t(int, hw_cap_ma,
-					   READ_ONCE(vbrake_floor_ma));
+			int fpct = clamp(READ_ONCE(vbrake_floor_pct), 0, 95);
+			int fab = READ_ONCE(vbrake_floor_ma);
+			int vfloor;
 
+			if (fab > 0)
+				vfloor = fab;
+			else if (fpct > 0)
+				vfloor = (hw_cap_ma * fpct) / 100;
+			else
+				vfloor = 0;
+			vfloor = min(vfloor, hw_cap_ma);
 			if (vfloor < 0)
 				vfloor = 0;
 			if (fas_out_ma <= vfloor) {
@@ -1500,6 +1616,25 @@ static int fas_step_locked(u64 now_ns, int raw_stemp, int btemp,
 	if (cur_max_100 > 0 && cur_max_100 == hw_cap_100 && fas_out_ma >= hw_cap_ma &&
 	    fas_limit_reason == LIMIT_NONE)
 		fas_limit_reason = LIMIT_OEM_CV;
+
+	/*
+	 * 自校准 OEM 断崖：hw_cap 相对上一拍骤降 45% 以上，且端电压处在满电附近，
+	 * 判定为撞上 OEM 的过压/CV 断崖，记录当时的带载 vbat。
+	 * 换机型无需任何常量：本机自己撞一次就学到拐点，供第一档刹车提前收窄。
+	 * 下界 vfull-400mV 用于排除低电量与温度导致的正常降档。
+	 */
+	if (fas_last_hw_cap_ma > 0 && hw_cap_ma > 0 &&
+	    hw_cap_ma * 100 < fas_last_hw_cap_ma * 55 && vbat > 2500) {
+		int vf = get_vfull_mv();
+
+		if (vf > 0 && vbat < vf && vbat > vf - 400) {
+			int old = atomic_read(&g_cliff_vbat_mv);
+
+			if (old == 0 || vbat > old)
+				atomic_set(&g_cliff_vbat_mv, vbat);
+			atomic_inc(&stat_cliff);
+		}
+	}
 
 	fas_last_delta = delta;
 	fas_last_hw_cap_ma = hw_cap_ma;
@@ -2198,7 +2333,8 @@ static int hw_raw_get(char *buf, const struct kernel_param *kp)
 	return scnprintf(buf, PAGE_SIZE,
 			 "cur_max=%d stock=%d ours=%d target=%d cap=%d "
 			 "full_lim=%d temp_curr=%d spec_curr=%d "
-			 "vfull=%d vbat=%d soc=%d relax=%d step=%d raise=%d restore=%d vbrake=%d\n",
+			 "vfull=%d vbat=%d soc=%d relax=%d step=%d raise=%d restore=%d vbrake=%d "
+			 "cliff=%d ncliff=%d band=%d,%d,%d,%d floor=%d/%d hwmax=%d fb=%d\n",
 			 atomic_read(&g_ladder_cur_max), atomic_read(&g_ladder_stock),
 			 atomic_read(&g_ladder_ours), atomic_read(&g_ladder_target),
 			 atomic_read(&g_ladder_cap),
@@ -2208,7 +2344,12 @@ static int hw_raw_get(char *buf, const struct kernel_param *kp)
 			 atomic_read(&g_cached_soc),
 			 READ_ONCE(relax_cur_max) ? 1 : 0, READ_ONCE(relax_step),
 			 atomic_read(&stat_ladder_raise), atomic_read(&stat_ladder_restore),
-			 atomic_read(&stat_vbrake));
+			 atomic_read(&stat_vbrake),
+			 atomic_read(&g_cliff_vbat_mv), atomic_read(&stat_cliff),
+			 READ_ONCE(vbrake_p1), READ_ONCE(vbrake_p2),
+			 READ_ONCE(vbrake_p3), READ_ONCE(vbrake_p4),
+			 READ_ONCE(vbrake_floor_ma), READ_ONCE(vbrake_floor_pct),
+			 hw_cap_ceiling_100(), READ_ONCE(vfull_fallback_mv));
 }
 
 static const struct kernel_param_ops hw_raw_ops = { .get = hw_raw_get };
@@ -2557,7 +2698,7 @@ static int puc_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		int hw_cap_100, t100, l_out, l_ieq, l_d, l_cap, l_sb, l_ss, l_sa, l_ext, l_lim;
 		bool force_dbg;
 
-		hw_cap_100 = clamp((max_ma + 50) / 100, 8, 120);
+		hw_cap_100 = clamp((max_ma + 50) / 100, 8, hw_cap_ceiling_100());
 		t100 = fas_step_locked(now_ns, raw_st, btemp, (cur_ma + 50) / 100, hw_cap_100);
 		target_ma = clamp(t100 * 100, 500, max_ma);
 		sm_last_out = t100;
@@ -2647,13 +2788,13 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 	if (atomic_read(&g_vp_canary) == 0) {
 		u32 c_max = 0, c_ap = 0, c_full = 0;
 		bool c_ok = rd_u32_checked(chip + (unsigned long)g_voocphy.off_max, &c_max) &&
-			    c_max > 0 && c_max <= 150 &&
+			    c_max > 0 && c_max <= hw_cap_ceiling_100() &&
 			    rd_u32_checked(chip + (unsigned long)g_voocphy.off_ap, &c_ap) &&
-			    c_ap <= 150;
+			    c_ap <= hw_cap_ceiling_100();
 
 		if (c_ok && g_voocphy.off_full >= 0)
 			c_ok = rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &c_full) &&
-			       c_full <= 150;
+			       c_full <= hw_cap_ceiling_100();
 		if (!c_ok) {
 			if (atomic_xchg(&g_vp_canary, -1) != -1) {
 				WRITE_ONCE(voocphy_kp_ok, false);
@@ -2708,7 +2849,7 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		hw_cap_100 = (int)temp_curr;
 		if (spec_curr > 0 && (int)spec_curr < hw_cap_100)
 			hw_cap_100 = (int)spec_curr;
-		if (cur_max > 0 && cur_max <= 150 && (int)cur_max < hw_cap_100) {
+		if (cur_max > 0 && cur_max <= hw_cap_ceiling_100() && (int)cur_max < hw_cap_100) {
 			/*
 			 * 默认严格采纳原厂阶梯（9a18ac0 行为）。
 			 * 仅在 relax_cur_max=1 且同时满足低 SOC / 电压余量时，才让 cur_max
@@ -2727,13 +2868,13 @@ static int voocphy_pre(struct kprobe *p, struct pt_regs *regs)
 		/* 联动原厂 FCL 实时过压限流 (full_lim > 15)：直接纳入上限，零硬编码适配各机型电荷泵压降 */
 		if (g_voocphy.off_full >= 0 &&
 		    rd_u32_checked(chip + (unsigned long)g_voocphy.off_full, &full_lim) &&
-		    full_lim > 15 && full_lim <= 150 && (int)full_lim < hw_cap_100)
+		    full_lim > 15 && full_lim <= hw_cap_ceiling_100() && (int)full_lim < hw_cap_100)
 			hw_cap_100 = (int)full_lim;
 		atomic_set(&g_ladder_full, (int)full_lim);
 		if (hw_cap_100 < 5)
 			return 0;
-		if (hw_cap_100 > 120)
-			hw_cap_100 = 120;
+		if (hw_cap_100 > hw_cap_ceiling_100())
+			hw_cap_100 = hw_cap_ceiling_100();
 		atomic_set(&g_ladder_cap, hw_cap_100);
 
 		tune_lock(&flags);
